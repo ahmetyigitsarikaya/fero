@@ -1477,6 +1477,46 @@ impl TransportManager {
                 })
             });
         }
+        {
+            let config = components.config.clone();
+            dispatcher.register(fero_protocol::methods::CONTEXT_STATUS, move |_params| {
+                let config = config.clone();
+                Box::pin(async move {
+                    Ok(serde_json::json!({
+                        "context": config.context,
+                        "thinking": config.thinking,
+                        "swarm_defaults": config.swarm.defaults,
+                    }))
+                })
+            });
+        }
+        {
+            let bus = components.bus.clone();
+            dispatcher.register(fero_protocol::methods::CONTEXT_RESET, move |params| {
+                let bus = bus.clone();
+                Box::pin(async move {
+                    let session_id = params
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok());
+                    let agent_id = params
+                        .get("agent_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default")
+                        .to_string();
+                    bus.broadcast_live(
+                        session_id,
+                        fero_protocol::DaemonEvent::ContextHardReset {
+                            agent_id,
+                            before_tokens: 0,
+                            after_tokens: 0,
+                        },
+                    )
+                    .await;
+                    Ok(serde_json::json!({ "ok": true }))
+                })
+            });
+        }
 
         {
             let llm_router = components.llm_router.clone();

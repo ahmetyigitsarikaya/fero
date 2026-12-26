@@ -573,6 +573,15 @@ pub enum DaemonEvent {
     VoiceMicFocusChanged {
         owner_window: String,
     },
+    ContextTelemetryUpdated {
+        agent_id: String,
+        telemetry: crate::context::TokenTelemetry,
+    },
+    ContextHardReset {
+        agent_id: String,
+        before_tokens: u64,
+        after_tokens: u64,
+    },
     LogEntry {
         level: String,
         message: String,
@@ -648,6 +657,8 @@ impl DaemonEvent {
             Self::InteractionEmergencyTakeover { .. } => "interaction_emergency_takeover",
             Self::InteractionStateChanged { .. } => "interaction_state_changed",
             Self::VoiceMicFocusChanged { .. } => "voice_mic_focus_changed",
+            Self::ContextTelemetryUpdated { .. } => "context_telemetry_updated",
+            Self::ContextHardReset { .. } => "context_hard_reset",
             Self::LogEntry { .. } => "log_entry",
         }
     }

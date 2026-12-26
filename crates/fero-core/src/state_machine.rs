@@ -68,6 +68,8 @@ mod builtin_tools {
     pub const SWARM_STATUS: &str = "swarm_status";
     pub const BLACKBOARD_PUT: &str = "blackboard_put";
     pub const BLACKBOARD_GET: &str = "blackboard_get";
+    pub const ENABLE_TOOL_GROUP: &str = "enable_tool_group";
+    pub const READ_SPILL: &str = "read_spill";
 }
 
 /// AgentRuntime manages the lifecycle of one or more concurrent agent tasks.
@@ -750,10 +752,11 @@ impl AgentRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                let mut extra_capabilities: Vec<fero_protocol::CapabilityTag> = args
+                let extra_capabilities: Vec<fero_protocol::CapabilityTag> = args
                     .get("extra_capabilities")
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
+                let mut extra_capabilities = extra_capabilities;
                 let is_interaction_app = self
                     .storage
                     .get_session_kind(session_id)
@@ -767,14 +770,34 @@ impl AgentRuntime {
                     extra_capabilities.push(fero_protocol::CapabilityTag::DesktopInteraction);
                 }
                 let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64());
+                let thinking_mode = args
+                    .get("thinking_mode")
+                    .and_then(|v| v.as_str())
+                    .and_then(fero_protocol::ThinkingMode::parse);
+                let context_profile = args
+                    .get("context_profile")
+                    .and_then(|v| v.as_str())
+                    .and_then(fero_protocol::ContextProfile::parse);
+                let context_limit_tokens = args
+                    .get("context_limit_tokens")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
+                let max_steps = args
+                    .get("max_steps")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32);
                 let res = swarm
-                    .spawn_single_on_demand(
+                    .spawn_single_on_demand_with_options(
                         session_id,
                         role,
                         task,
                         owned_paths,
                         extra_capabilities,
                         timeout_secs,
+                        thinking_mode,
+                        context_profile,
+                        context_limit_tokens,
+                        max_steps,
                         CancellationToken::new(),
                     )
                     .await?;
@@ -1849,6 +1872,23 @@ impl AgentRuntime {
                 )
                 .await;
         }
+
+        let model_context_window = self.llm_router.active_context_window().await;
+        let (initial_budget, _) = self.config.context.to_budget(model_context_window);
+        let mut context_engine =
+            crate::context::ContextEngine::new(crate::context::ContextEngineInit {
+                session_id,
+                fero_dir: std::path::PathBuf::from(&self.config.project.fero_dir),
+                workspace_root: self.config.project.root.clone(),
+                session_kind: session_kind.clone(),
+                config: self.config.context.clone(),
+                budget: initial_budget,
+                model_context_window,
+                thinking: self.config.thinking.clone(),
+                custom_instructions: None,
+            });
+        context_engine.projector.pre_route_prompt(user_prompt);
+
         loop {
             if cancel_token.is_cancelled() {
                 self.emit_loop_exit(
@@ -2037,7 +2077,28 @@ impl AgentRuntime {
             let mut usage_prompt_tokens: u64 = 0;
             let mut usage_completion_tokens: u64 = 0;
 
-            let turn_tool_choice_required = force_tool_choice_next_turn && !tools.is_empty();
+            let interaction_mode = self
+                .interaction_manager
+                .as_ref()
+                .map(|im| im.config().default_mode);
+            let (projected_tools, est_active_tokens, hard_reset_info) =
+                context_engine.prepare_request(tools.clone(), &mut messages, interaction_mode);
+            if let Some((before_tokens, after_tokens)) = hard_reset_info {
+                let _ = self
+                    .bus
+                    .broadcast_live(
+                        Some(session_id),
+                        DaemonEvent::ContextHardReset {
+                            agent_id: agent_id.into(),
+                            before_tokens,
+                            after_tokens,
+                        },
+                    )
+                    .await;
+            }
+
+            let turn_tool_choice_required =
+                force_tool_choice_next_turn && !projected_tools.is_empty();
             let turn_suppress_thinking = suppress_thinking_next_turn;
             force_tool_choice_next_turn = false;
             suppress_thinking_next_turn = false;
@@ -2050,13 +2111,18 @@ impl AgentRuntime {
                 loop {
                     let req_try = LlmRequest {
                         model: active_model_id.clone(),
-                        system: Some(system_prompt.clone()),
+                        system: Some(context_engine.immutable_prefix.clone()),
                         messages: messages.clone(),
-                        tools: tools.clone(),
+                        tools: projected_tools.clone(),
                         temperature: 0.2,
                         max_tokens: completion_max_tokens,
                         stream: true,
                         think_level: active_think,
+                        max_thinking_tokens: Some(
+                            context_engine
+                                .thinking
+                                .effective_max_thinking_tokens(active_think),
+                        ),
                         tool_choice_required: turn_tool_choice_required,
                         suppress_thinking: turn_suppress_thinking,
                     };
@@ -2619,6 +2685,21 @@ impl AgentRuntime {
                         prompt_tokens: usage_prompt_tokens,
                         completion_tokens: effective_completion_tokens,
                         tokens_per_sec,
+                    },
+                )
+                .await;
+            context_engine.tracker.record_api_usage(
+                est_active_tokens,
+                (usage_prompt_tokens > 0).then_some(usage_prompt_tokens),
+                (effective_completion_tokens > 0).then_some(effective_completion_tokens),
+                None,
+            );
+            self.bus
+                .broadcast_live(
+                    Some(session_id),
+                    DaemonEvent::ContextTelemetryUpdated {
+                        agent_id: agent_id.into(),
+                        telemetry: context_engine.telemetry(),
                     },
                 )
                 .await;
@@ -3530,6 +3611,34 @@ impl AgentRuntime {
                             "error": reason,
                         }),
                     }
+                } else if tool_name == builtin_tools::ENABLE_TOOL_GROUP {
+                    let grp = args.get("group").and_then(|v| v.as_str()).unwrap_or("");
+                    let enabled = context_engine.projector.enable_group(grp);
+                    ToolOutput {
+                        ok: enabled,
+                        value: serde_json::json!({
+                            "enabled": enabled,
+                            "group": grp,
+                        }),
+                    }
+                } else if tool_name == builtin_tools::READ_SPILL {
+                    let sid = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let start_l =
+                        args.get("start_line").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+                    let end_l = args
+                        .get("end_line")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(start_l as u64 + 199) as usize;
+                    match context_engine.budgeter.read_spill(sid, start_l, end_l) {
+                        Ok(val) => ToolOutput {
+                            ok: true,
+                            value: val,
+                        },
+                        Err(err) => ToolOutput {
+                            ok: false,
+                            value: serde_json::json!({ "ok": false, "error": err.to_string() }),
+                        },
+                    }
                 } else if tool_name == builtin_tools::ASK_USER {
                     // Handle ask_user with full WaitingForUser -> Resumed -> Running state transitions
                     let q_prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
@@ -3765,7 +3874,13 @@ impl AgentRuntime {
                     )
                     .await?;
 
-                let tool_json = serde_json::to_string(&output.value)?;
+                let raw_tool_json = serde_json::to_string(&output.value)?;
+                let (tool_json, saved_tok) = context_engine.budgeter.budget_tool_output(
+                    &tool_name,
+                    &call_id,
+                    &raw_tool_json,
+                );
+                context_engine.tracker.record_saved(saved_tok);
                 self.append_message(
                     session_id,
                     agent_id,
@@ -3908,6 +4023,8 @@ impl AgentRuntime {
                 | builtin_tools::UPDATE_TASK_CHECKLIST
                 | builtin_tools::FINISH_TASK
                 | builtin_tools::CREATE_PLAN
+                | builtin_tools::ENABLE_TOOL_GROUP
+                | builtin_tools::READ_SPILL
                 | builtin_tools::UPDATE_PLAN
                 | builtin_tools::ASK_USER
                 | builtin_tools::SEARCH_CAPABILITIES
@@ -4095,11 +4212,16 @@ impl AgentRuntime {
                     "task": { "type": "string" },
                     "owned_paths": { "type": "array", "items": { "type": "string" } },
                     "extra_capabilities": { "type": "array", "items": { "type": "string" } },
-                    "timeout_secs": { "type": "integer" }
+                    "timeout_secs": { "type": "integer" },
+                    "thinking_mode": { "type": "string", "enum": ["off", "low", "medium", "high", "max"] },
+                    "context_profile": { "type": "string", "enum": ["local_tight", "balanced", "extended", "max_recall"] },
+                    "context_limit_tokens": { "type": "integer" },
+                    "max_steps": { "type": "integer" }
                 },
                 "required": ["role", "task"]
             }),
         });
+        tools.push(crate::context::read_spill_tool_spec());
         tools.push(LlmTool {
             name: builtin_tools::CREATE_PLAN.into(),
             description: "Create a structured PlanDocument with shared interface contract, DAG tasks, and verification commands; auto-syncs checklist and dispatches parallel Swarm waves when ready".into(),

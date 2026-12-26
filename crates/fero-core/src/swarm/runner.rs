@@ -148,6 +148,11 @@ pub struct SubagentLaunchParams {
     pub wall_timeout_secs: u64,
     pub handoff_context: Option<String>,
     pub require_finish_subtask: bool,
+    pub thinking_mode: Option<fero_protocol::ThinkingMode>,
+    pub context_profile: Option<fero_protocol::ContextProfile>,
+    pub context_limit_tokens: Option<u32>,
+    pub max_steps: Option<u32>,
+    pub inherit_full_capabilities: bool,
 }
 
 /// Execute a single subagent ReAct loop with full checkpointing, Tier-1 failover,
@@ -321,12 +326,56 @@ pub async fn run_subagent_loop(
         ))
         .await;
 
-    let tools = build_filtered_tools(
+    let raw_tools = build_filtered_tools(
         &params.profile,
         params.isolation,
         &params.extra_capabilities,
     );
-    let fi_tool_count = tools.iter().filter(|t| t.name.starts_with("fi_")).count();
+    let mut all_tools = raw_tools;
+    all_tools.push(crate::context::read_spill_tool_spec());
+
+    let model_context_window = ctx
+        .llm_router
+        .get_provider_config(&cur_provider)
+        .await
+        .and_then(|c| c.context_window)
+        .unwrap_or(ctx.config.max_context_tokens)
+        .max(8192);
+    let requested_profile = params
+        .context_profile
+        .unwrap_or(ctx.config.swarm.defaults.default_context_profile);
+    let requested_budget =
+        fero_protocol::ContextBudget::from_profile(requested_profile, params.context_limit_tokens);
+    let effective_thinking_mode = params
+        .thinking_mode
+        .unwrap_or(ctx.config.swarm.defaults.default_thinking_mode);
+    let effective_think = effective_thinking_mode.resolve_to_think_level(params.think_level);
+    let mut subagent_thinking = ctx.config.thinking.clone();
+    subagent_thinking.mode = effective_thinking_mode;
+
+    let session_kind = ctx
+        .storage
+        .get_session_kind(params.session_id)
+        .await
+        .unwrap_or_default();
+    let mut context_engine =
+        crate::context::ContextEngine::new(crate::context::ContextEngineInit {
+            session_id: params.session_id,
+            fero_dir: std::path::PathBuf::from(&ctx.config.project.fero_dir),
+            workspace_root: params.workspace_dir.to_string_lossy().to_string(),
+            session_kind,
+            config: ctx.config.context.clone(),
+            budget: requested_budget,
+            model_context_window,
+            thinking: subagent_thinking,
+            custom_instructions: Some(&system_prompt),
+        });
+    context_engine.projector.pre_route_prompt(&params.prompt);
+
+    let fi_tool_count = all_tools
+        .iter()
+        .filter(|t| t.name.starts_with("fi_"))
+        .count();
     let has_desktop_cap = params
         .extra_capabilities
         .contains(&fero_protocol::CapabilityTag::DesktopInteraction);
@@ -341,20 +390,22 @@ pub async fn run_subagent_loop(
             agent_id = %params.agent_id,
             role = %params.profile.name,
             fi_tool_count,
-            total_tools = tools.len(),
+            total_tools = all_tools.len(),
             "Subagent tool definitions prepared"
         );
     }
     let max_turns = params
-        .profile
-        .max_turns
-        .unwrap_or(ctx.swarm_cfg.default_subagent_max_turns)
-        .max(1) as usize;
-    let max_subagent_tokens = params
-        .profile
-        .max_tokens
-        .map(|p| p.min(ctx.swarm_cfg.default_subagent_max_tokens))
-        .unwrap_or(ctx.swarm_cfg.default_subagent_max_tokens);
+        .max_steps
+        .map(|s| s as usize)
+        .unwrap_or_else(|| {
+            params.profile.max_turns.unwrap_or(
+                context_engine
+                    .budget
+                    .max_steps
+                    .max(ctx.swarm_cfg.default_subagent_max_turns),
+            ) as usize
+        })
+        .max(1);
     let turn_timeout = Duration::from_secs(ctx.swarm_cfg.subagent_turn_timeout_sec);
     let total_timeout = Duration::from_secs(ctx.swarm_cfg.subagent_total_timeout_sec);
     let mut loop_detector = ToolLoopDetector::new(ctx.swarm_cfg.max_tool_loop_repeats);
@@ -366,7 +417,7 @@ pub async fn run_subagent_loop(
     let mut final_failure_kind: Option<String> = None;
     let mut final_error: Option<String> = None;
 
-    for turn_idx in 0..max_turns {
+    for _turn_idx in 0..max_turns {
         if ctx.cancel_token.is_cancelled() {
             final_status = "cancelled".into();
             final_error = Some("cancelled".into());
@@ -381,26 +432,11 @@ pub async fn run_subagent_loop(
             ));
             break;
         }
-        let est_input_tokens: u64 = ((system_prompt.len()
-            + messages
-                .iter()
-                .map(|m| {
-                    m.content.as_deref().map_or(0, str::len)
-                        + m.tool_calls
-                            .iter()
-                            .map(|tc| tc.arguments.len())
-                            .sum::<usize>()
-                })
-                .sum::<usize>())
-            / 4) as u64;
-        if tokens_used >= max_subagent_tokens
-            || (turn_idx > 0 && tokens_used.saturating_add(est_input_tokens) > max_subagent_tokens)
-            || ctx.swarm_budget.is_exceeded()
-        {
+        if ctx.swarm_budget.is_exceeded() {
             final_status = "budget_exceeded".into();
             final_failure_kind = Some("budget_exceeded".into());
             final_error = Some(format!(
-                "token budget reached (subagent={tokens_used}/{max_subagent_tokens}, est_next_in={est_input_tokens}, swarm={}/{})",
+                "swarm token budget reached ({}/{})",
                 ctx.swarm_budget.used(),
                 ctx.swarm_budget.limit()
             ));
@@ -449,17 +485,38 @@ pub async fn run_subagent_loop(
             });
         }
 
+        let (projected_tools, est_active_tokens, hard_reset_info) =
+            context_engine.prepare_request(all_tools.clone(), &mut messages, None);
+        if let Some((before_tokens, after_tokens)) = hard_reset_info {
+            let _ = ctx
+                .bus
+                .broadcast_live(
+                    Some(params.session_id),
+                    DaemonEvent::ContextHardReset {
+                        agent_id: params.agent_id.clone(),
+                        before_tokens,
+                        after_tokens,
+                    },
+                )
+                .await;
+        }
+
         // Call LLM with Tier-1 circuit-breaker failover retry loop
         let stream_res = loop {
             let req = LlmRequest {
                 model: cur_model.clone(),
-                system: Some(system_prompt.clone()),
+                system: Some(context_engine.immutable_prefix.clone()),
                 messages: messages.clone(),
-                tools: tools.clone(),
+                tools: projected_tools.clone(),
                 temperature: 0.2,
                 max_tokens: 4096,
                 stream: true,
-                think_level: params.think_level,
+                think_level: effective_think,
+                max_thinking_tokens: Some(
+                    context_engine
+                        .thinking
+                        .effective_max_thinking_tokens(effective_think),
+                ),
                 tool_choice_required: false,
                 suppress_thinking: false,
             };
@@ -763,7 +820,7 @@ pub async fn run_subagent_loop(
         let est_tokens = if turn_usage_tokens > 0 {
             turn_usage_tokens
         } else {
-            est_input_tokens
+            est_active_tokens
                 .saturating_add((text_buf.len() / 4).max(1) as u64)
                 .saturating_add(
                     tool_calls
@@ -773,11 +830,27 @@ pub async fn run_subagent_loop(
                 )
         };
         tokens_used = tokens_used.saturating_add(est_tokens);
-        if !ctx.swarm_budget.record(est_tokens) || tokens_used > max_subagent_tokens {
+        context_engine.tracker.record_api_usage(
+            est_active_tokens,
+            (turn_usage_tokens > 0).then_some(turn_usage_tokens),
+            None,
+            None,
+        );
+        let _ = ctx
+            .bus
+            .broadcast_live(
+                Some(params.session_id),
+                DaemonEvent::ContextTelemetryUpdated {
+                    agent_id: params.agent_id.clone(),
+                    telemetry: context_engine.telemetry(),
+                },
+            )
+            .await;
+        if !ctx.swarm_budget.record(est_tokens) {
             final_status = "budget_exceeded".into();
             final_failure_kind = Some("budget_exceeded".into());
             final_error = Some(format!(
-                "token budget exceeded (subagent={tokens_used}/{max_subagent_tokens}, swarm={}/{})",
+                "swarm token budget exceeded (swarm={}/{})",
                 ctx.swarm_budget.used(),
                 ctx.swarm_budget.limit()
             ));
@@ -813,7 +886,7 @@ pub async fn run_subagent_loop(
                 && params.require_finish_subtask
                 && subagent_nudges < 2
                 && !worker_timer.is_expired()
-                && tokens_used < max_subagent_tokens
+                && !ctx.swarm_budget.is_exceeded()
             {
                 subagent_nudges += 1;
                 messages.push(LlmMessage {
@@ -920,34 +993,64 @@ pub async fn run_subagent_loop(
                 .await;
             in_flight_tool_calls.insert(tc.id.clone(), tc.name.clone());
 
-            let tool_exec = tokio::select! {
-                _ = ctx.cancel_token.cancelled() => None,
-                res = execute_subagent_tool(
-                    &ctx,
-                    &params,
-                    &cur_provider,
-                    &cur_model,
-                    &lease_scope,
-                    &project_id,
-                    &tc.name,
-                    &parsed_args,
-                    &mut changed_files,
-                    &mut exploration_cache,
-                ) => Some(res),
-            };
+            let (ok, output_val, err_opt) = if tc.name == "enable_tool_group" {
+                let grp = parsed_args
+                    .get("group")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let enabled = context_engine.projector.enable_group(grp);
+                (
+                    enabled,
+                    serde_json::json!({ "enabled": enabled, "group": grp }),
+                    None,
+                )
+            } else if tc.name == "read_spill" {
+                let sid = parsed_args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let start_l = parsed_args
+                    .get("start_line")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(1) as usize;
+                let end_l = parsed_args
+                    .get("end_line")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(start_l as u64 + 199) as usize;
+                match context_engine.budgeter.read_spill(sid, start_l, end_l) {
+                    Ok(val) => (true, val, None),
+                    Err(err) => (false, Value::Null, Some(err.to_string())),
+                }
+            } else {
+                let tool_exec = tokio::select! {
+                    _ = ctx.cancel_token.cancelled() => None,
+                    res = execute_subagent_tool(
+                        &ctx,
+                        &params,
+                        &cur_provider,
+                        &cur_model,
+                        &lease_scope,
+                        &project_id,
+                        &tc.name,
+                        &parsed_args,
+                        &mut changed_files,
+                        &mut exploration_cache,
+                    ) => Some(res),
+                };
 
-            let Some((ok, output_val, err_opt)) = tool_exec else {
-                if let Some(ref pending_inputs) = ctx.pending_inputs {
-                    for req in pending_inputs.list_pending().await {
-                        if req.agent_id == params.agent_id && req.session_id == params.session_id {
-                            let _ = pending_inputs.cancel(req.request_id).await;
+                let Some(tuple) = tool_exec else {
+                    if let Some(ref pending_inputs) = ctx.pending_inputs {
+                        for req in pending_inputs.list_pending().await {
+                            if req.agent_id == params.agent_id
+                                && req.session_id == params.session_id
+                            {
+                                let _ = pending_inputs.cancel(req.request_id).await;
+                            }
                         }
                     }
-                }
-                final_status = "cancelled".into();
-                final_error = Some("cancelled during tool execution".into());
-                hit_loop_abort = true;
-                break;
+                    final_status = "cancelled".into();
+                    final_error = Some("cancelled during tool execution".into());
+                    hit_loop_abort = true;
+                    break;
+                };
+                tuple
             };
 
             let dur_ms = tool_start.elapsed().as_millis() as u64;
@@ -1051,9 +1154,15 @@ pub async fn run_subagent_loop(
                 serde_json::json!({ "ok": false, "error": err_msg }).to_string()
             };
 
+            let (bounded_tool_str, saved_tok) =
+                context_engine
+                    .budgeter
+                    .budget_tool_output(&tc.name, &tc.id, &tool_result_str);
+            context_engine.tracker.record_saved(saved_tok);
+            let _ = est_active_tokens;
             messages.push(LlmMessage {
                 role: "tool".into(),
-                content: Some(tool_result_str),
+                content: Some(bounded_tool_str),
                 tool_calls: vec![],
                 tool_call_id: Some(tc.id.clone()),
                 images: vec![],
@@ -2512,6 +2621,11 @@ mod tests {
                 wall_timeout_secs: 0,
                 handoff_context: None,
                 require_finish_subtask: false,
+                thinking_mode: None,
+                context_profile: None,
+                context_limit_tokens: None,
+                max_steps: None,
+                inherit_full_capabilities: true,
             },
         )
         .await;
@@ -2609,6 +2723,11 @@ mod tests {
                 wall_timeout_secs: 0,
                 handoff_context: None,
                 require_finish_subtask: false,
+                thinking_mode: None,
+                context_profile: None,
+                context_limit_tokens: None,
+                max_steps: None,
+                inherit_full_capabilities: true,
             },
         )
         .await;

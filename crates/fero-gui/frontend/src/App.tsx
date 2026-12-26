@@ -2666,6 +2666,20 @@ export function App() {
             agentState={state.agentState}
             profile={state.profile}
             thinkLevel={state.thinkLevel}
+            contextTelemetry={state.contextTelemetry}
+            contextProfile={state.contextProfile}
+            onChangeContextProfile={(nextProfile) => {
+              setState((prev) => ({ ...prev, contextProfile: nextProfile }));
+              void rpcRef.current
+                ?.call("config.update", {
+                  scope: "project",
+                  context: { profile: nextProfile },
+                })
+                .catch(() => {});
+            }}
+            onHardResetContext={() => {
+              void handleCompact();
+            }}
             modelLabel={modelLabel}
             modelOptions={state.modelOptions}
             activeProvider={state.health?.active_provider || state.health?.provider || ""}

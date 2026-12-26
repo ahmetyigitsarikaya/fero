@@ -7,6 +7,7 @@
 
 pub mod capability;
 pub mod config;
+pub mod context;
 pub mod events;
 pub mod interaction;
 pub mod permission;
@@ -20,6 +21,10 @@ pub use config::{
     CostTier, DaemonStateFile, ProjectMetadata, ProjectRecord, ProviderConfig, ProviderKind,
     ProviderModelEntry, RoleModelRoute, RuntimeConfig, RuntimeProviderConfig, SwarmConfig,
     ThinkLevel, WorkspaceConfig, DEFAULT_CONTINUATION_PROMPT,
+};
+pub use context::{
+    ContextBudget, ContextConfig, ContextProfile, HandoffPacket, SubAgentReport,
+    SwarmDefaultsConfig, ThinkingConfig, ThinkingMode, TokenBreakdown, TokenTelemetry,
 };
 pub use events::{
     BrainMemoryStatus, DaemonEvent, EventEnvelope, LoopExitReason, TaskChecklistItem,
@@ -146,5 +151,7 @@ pub mod methods {
     pub const INTERACTION_CONFIRM: &str = "interaction.confirm";
     pub const INTERACTION_CLEAR_ANNOTATIONS: &str = "interaction.clear_annotations";
     pub const INTERACTION_RELEASE_AGENT: &str = "interaction.release_agent";
+    pub const CONTEXT_STATUS: &str = "context.status";
+    pub const CONTEXT_RESET: &str = "context.reset";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
 }

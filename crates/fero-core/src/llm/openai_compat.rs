@@ -867,6 +867,7 @@ mod tests {
             max_tokens: 1024,
             stream: false,
             think_level: ThinkLevel::Off,
+            max_thinking_tokens: None,
             tool_choice_required: false,
             suppress_thinking: false,
         }

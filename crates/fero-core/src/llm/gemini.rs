@@ -164,12 +164,14 @@ impl GeminiProvider {
         );
 
         if request.think_level != ThinkLevel::Off {
-            let budget: u32 = match request.think_level {
-                ThinkLevel::Low => 1024,
-                ThinkLevel::Medium => 4096,
-                ThinkLevel::High => 10240,
-                ThinkLevel::Off => 0,
-            };
+            let budget: u32 = request
+                .max_thinking_tokens
+                .unwrap_or(match request.think_level {
+                    ThinkLevel::Low => 1024,
+                    ThinkLevel::Medium => 4096,
+                    ThinkLevel::High => 10240,
+                    ThinkLevel::Off => 0,
+                });
             gen_cfg.insert(
                 "thinkingConfig".into(),
                 serde_json::json!({
@@ -496,6 +498,7 @@ mod tests {
             max_tokens: 1024,
             stream: false,
             think_level: ThinkLevel::Off,
+            max_thinking_tokens: None,
             tool_choice_required: false,
             suppress_thinking: false,
         }

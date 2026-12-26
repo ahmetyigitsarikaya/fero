@@ -105,6 +105,9 @@ export function InteractionHudWindow() {
   >({});
   const [cursorSpeed, setCursorSpeed] = useState<number>(1.0);
   const [toolCount, setToolCount] = useState<number>(10);
+  const [hudThinkMode, setHudThinkMode] = useState<
+    "off" | "low" | "medium" | "high" | "max"
+  >("medium");
   const [expanded, setExpanded] = useState(false);
   const [confirmRequired, setConfirmRequired] = useState<ConfirmState | null>(
     null,
@@ -940,7 +943,39 @@ export function InteractionHudWindow() {
               gap: 8,
             }}
           >
-            <span style={{ fontSize: 11.5, color: "#94a3b8" }}>Mod</span>
+            <span style={{ fontSize: 11.5, color: "#94a3b8" }}>Mod / Think</span>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <select
+                aria-label="Think Modu"
+                value={hudThinkMode}
+                onChange={(e) => {
+                  const val = e.target.value as
+                    | "off"
+                    | "low"
+                    | "medium"
+                    | "high"
+                    | "max";
+                  setHudThinkMode(val);
+                  const mapped = val === "max" ? "high" : val;
+                  void clientRef.current
+                    ?.call("thinking.set", { think_level: mapped })
+                    .catch(() => {});
+                }}
+                style={{
+                  padding: "3px 6px",
+                  borderRadius: 7,
+                  fontSize: 11,
+                  backgroundColor: "rgba(15, 23, 42, 0.9)",
+                  border: "1px solid rgba(148, 163, 184, 0.25)",
+                  color: "#e2e8f0",
+                }}
+              >
+                <option value="off">Think: Off</option>
+                <option value="low">Think: Low</option>
+                <option value="medium">Think: Med</option>
+                <option value="high">Think: High</option>
+                <option value="max">Think: Max</option>
+              </select>
             <div
               role="radiogroup"
               aria-label="Masaüstü kontrol modu"
@@ -983,6 +1018,7 @@ export function InteractionHudWindow() {
                   </button>
                 );
               })}
+            </div>
             </div>
           </div>
 

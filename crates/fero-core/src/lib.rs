@@ -11,6 +11,7 @@ pub mod checkpoint;
 pub mod compaction;
 pub mod completion_guard;
 pub mod config;
+pub mod context;
 pub mod diagnostics;
 pub mod error;
 pub mod eval;
@@ -73,6 +74,16 @@ pub struct Daemon {
 }
 
 impl Daemon {
+    /// Ergonomic library-style entry point (`core.agent()`) for launching configured
+    /// main or integration agents sharing all `fero-core` subsystems.
+    pub fn agent(&self) -> agent::AgentLaunchBuilder {
+        agent::AgentLaunchBuilder::new(
+            self.storage.clone(),
+            self.state_machine.clone(),
+            self.config.project.root.clone(),
+            self.config.default_profile,
+        )
+    }
     /// Construct the daemon from a pre-resolved `WorkspaceConfig`.
     pub async fn new(config: WorkspaceConfig) -> Result<Self, crate::error::CoreError> {
         let storage = Arc::new(storage::SqliteStore::open(&config.project.db_path).await?);

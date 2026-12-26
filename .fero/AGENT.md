@@ -440,8 +440,9 @@ language, stock AI words, bold labels, or filler.
 - **systems_safety_auditor** `[.agent]` — Systems Safety & Vulnerability Auditor for Rust, C, and C++ (`tools/systems_safety_auditor.py`). *#python, #tool*
 - **echo_inspector** `[.fero]` — Echo tool that proves JSON-RPC round-trip and env isolation. *#python, #tool*
 
-## MCP Server (13)
+## MCP Server (14)
 
+- **agent-brain** `[.fero]` — MCP server *#mcp*
 - **agent-brain:delete_memory** `[.fero]` — Permanently delete a memory entry (and cascade its graph links) by ID. *#mcp, #agent-brain*
 - **agent-brain:get_audit_history** `[.fero]` — Retrieve historical audit scores and summaries recorded in brain.db (audit_runs). *#mcp, #agent-brain*
 - **agent-brain:get_memory** `[.fero]` — Retrieve full details, code snippet, and knowledge-graph links for a memory ID. *#mcp, #agent-brain*

@@ -56,6 +56,9 @@ pub struct LlmRequest {
     pub stream: bool,
     #[serde(default)]
     pub think_level: ThinkLevel,
+    /// Optional explicit reasoning token budget from `ThinkingConfig` (e.g. `ThinkingMode::Max` -> 24,576).
+    #[serde(default)]
+    pub max_thinking_tokens: Option<u32>,
     /// When true (Action-Force / Soft-Cut Recovery), request `tool_choice: "required"` if tools are present.
     #[serde(default)]
     pub tool_choice_required: bool,
@@ -87,6 +90,28 @@ pub struct LlmMessage {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<LlmImageAttachment>,
+}
+
+impl LlmMessage {
+    pub fn text(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            content: Some(content.into()),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            images: Vec::new(),
+        }
+    }
+
+    pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: "tool".to_string(),
+            content: Some(content.into()),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(tool_call_id.into()),
+            images: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

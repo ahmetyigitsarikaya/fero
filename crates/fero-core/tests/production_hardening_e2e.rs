@@ -56,6 +56,7 @@ fn sample_request(model: &str, think_level: ThinkLevel) -> LlmRequest {
         max_tokens: 1024,
         stream: true,
         think_level,
+        max_thinking_tokens: None,
         tool_choice_required: false,
         suppress_thinking: false,
     }

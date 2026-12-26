@@ -330,6 +330,7 @@ async fn tool_choice_required_http_400_falls_back_to_auto() {
         max_tokens: 512,
         stream: true,
         think_level: fero_protocol::ThinkLevel::Off,
+        max_thinking_tokens: None,
         tool_choice_required: true,
         suppress_thinking: false,
     };

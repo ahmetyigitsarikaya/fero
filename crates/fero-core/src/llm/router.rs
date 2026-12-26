@@ -144,6 +144,13 @@ impl ProviderRouter {
         guard.configs.iter().find(|c| c.id == id).cloned()
     }
 
+    pub async fn active_context_window(&self) -> u32 {
+        let cfg = self.active_config().await;
+        Self::build_model_option(&cfg, true)
+            .context_window
+            .unwrap_or(32_768)
+    }
+
     fn build_model_option(c: &ProviderConfig, active: bool) -> ModelOption {
         let inferred = infer_model_metadata(c.kind, c.preset.as_deref(), &c.model);
         let active_entry = c.models.iter().find(|m| m.id == c.model);

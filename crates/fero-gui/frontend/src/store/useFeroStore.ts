@@ -740,6 +740,8 @@ export interface FeroWorkbenchState {
   providerPresets: ProviderPreset[];
   thinkLevel: ThinkLevel;
   lastTelemetry: TurnTelemetry | null;
+  contextTelemetry: import("../lib/protocol").TokenTelemetry | null;
+  contextProfile: import("../lib/protocol").ContextProfile;
   profile: PermissionProfile;
   sessions: SessionSummary[];
   activeSessionId: string | null;
@@ -813,6 +815,8 @@ export function createInitialState(): FeroWorkbenchState {
     providerPresets: [],
     thinkLevel: "off",
     lastTelemetry: null,
+    contextTelemetry: null,
+    contextProfile: "balanced",
     profile: "dev",
     sessions: [],
     activeSessionId: null,
@@ -887,6 +891,8 @@ export function beginProjectSwitch(
     providerPresets: [],
     thinkLevel: "off",
     lastTelemetry: null,
+    contextTelemetry: null,
+    contextProfile: "balanced",
     sessions: [],
     activeSessionId: null,
     agentState: "idle",
@@ -1580,6 +1586,43 @@ export function applyDaemonEvent(
               supported_think_levels: caps.supportedThinkLevels,
             }
           : null,
+      };
+    }
+
+    case "context_telemetry_updated": {
+      return {
+        ...state,
+        contextTelemetry: event.telemetry,
+        contextProfile: event.telemetry.profile,
+        tokensUsed:
+          event.telemetry.active_context_tokens > 0
+            ? event.telemetry.active_context_tokens
+            : state.tokensUsed,
+        maxTokens:
+          event.telemetry.context_window > 0
+            ? event.telemetry.context_window
+            : state.maxTokens,
+      };
+    }
+
+    case "context_hard_reset": {
+      if (event.before_tokens <= 0 && event.after_tokens <= 0) {
+        return state;
+      }
+      const beforeK = (event.before_tokens / 1000).toFixed(1);
+      const afterK = (event.after_tokens / 1000).toFixed(1);
+      return {
+        ...state,
+        tokensUsed: event.after_tokens > 0 ? event.after_tokens : state.tokensUsed,
+        stream: [
+          ...state.stream,
+          {
+            id: `ctx-reset-${Date.now()}`,
+            kind: "notice",
+            level: "info",
+            text: `⚡ Bağlam temizlendi (${beforeK}K → ${afterK}K token)`,
+          },
+        ],
       };
     }
 

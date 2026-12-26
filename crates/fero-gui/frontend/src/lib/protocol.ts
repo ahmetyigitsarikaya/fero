@@ -759,7 +759,43 @@ export type DaemonEvent =
       duration_ms?: number | null;
       budget_secs?: number | null;
     }
+  | { type: "context_telemetry_updated"; agent_id: string; telemetry: TokenTelemetry }
+  | { type: "context_hard_reset"; agent_id: string; before_tokens: number; after_tokens: number }
   | { type: "log_entry"; level: string; message: string };
+
+export type ContextProfile =
+  | "local_tight"
+  | "balanced"
+  | "extended"
+  | "max_recall"
+  | "custom";
+
+export type ThinkingMode =
+  | "inherit"
+  | "off"
+  | "low"
+  | "medium"
+  | "high"
+  | "max";
+
+export interface TokenBreakdown {
+  system: number;
+  tools: number;
+  history: number;
+  tool_outputs: number;
+  vision: number;
+}
+
+export interface TokenTelemetry {
+  active_context_tokens: number;
+  active_breakdown: TokenBreakdown;
+  cached_prefix_tokens: number;
+  saved_by_optimization_tokens: number;
+  cumulative_session_tokens: number;
+  context_window: number;
+  profile: ContextProfile;
+  thinking_mode: ThinkingMode;
+}
 
 export interface MessageMetadata {
   provider?: string;

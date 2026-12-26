@@ -411,12 +411,12 @@ async fn swarm_worker_stops_at_token_budget_reports_partial_files_and_native_bui
             let idx = tc.fetch_add(1, Ordering::SeqCst);
             async move {
                 let body = if idx == 0 {
-                    // Write src/db.js and report 2700 total tokens (exceeds 2500 budget)
+                    // Write src/db.js and report 4700 total tokens (exceeds 4000 budget)
                     sse_tool_call(
                         "wdb",
                         "write_file",
                         json!({ "path": "src/db.js", "content": "export const db = 1;\n" }),
-                        Some(json!({ "prompt_tokens": 1500, "completion_tokens": 1200, "total_tokens": 2700 })),
+                        Some(json!({ "prompt_tokens": 3500, "completion_tokens": 1200, "total_tokens": 4700 })),
                     )
                 } else {
                     sse_text("Should never be reached after budget exceeded.", "stop")
@@ -440,7 +440,7 @@ async fn swarm_worker_stops_at_token_budget_reports_partial_files_and_native_bui
         .await
         .unwrap();
     cfg.default_profile = PermissionProfile::Turbo;
-    cfg.swarm.default_subagent_max_tokens = 2500;
+    cfg.swarm.max_swarm_tokens = 4000;
     cfg.active_provider = Some("localmock".into());
     let mut p = ProviderConfig::local_llama();
     p.id = "localmock".into();

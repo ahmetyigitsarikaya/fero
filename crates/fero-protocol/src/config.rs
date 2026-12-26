@@ -321,6 +321,8 @@ pub struct SwarmConfig {
     pub auto_activate_on_plan: bool,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub role_models: HashMap<String, RoleModelRoute>,
+    #[serde(default)]
+    pub defaults: crate::context::SwarmDefaultsConfig,
 }
 
 /// Optional per-role model routing configuration (`primary` + `fallback_chain` in `provider/model` form).
@@ -376,6 +378,7 @@ impl Default for SwarmConfig {
             max_tool_loop_repeats: default_max_tool_loop_repeats(),
             auto_activate_on_plan: true,
             role_models: HashMap::new(),
+            defaults: crate::context::SwarmDefaultsConfig::default(),
         }
     }
 }
@@ -476,6 +479,10 @@ pub struct WorkspaceConfig {
     pub voice: VoiceConfig,
     #[serde(default)]
     pub interaction: InteractionConfig,
+    #[serde(default)]
+    pub context: crate::context::ContextConfig,
+    #[serde(default)]
+    pub thinking: crate::context::ThinkingConfig,
 }
 
 fn default_providers() -> Vec<ProviderConfig> {
@@ -560,6 +567,8 @@ impl WorkspaceConfig {
             swarm: SwarmConfig::default(),
             voice: VoiceConfig::default(),
             interaction: InteractionConfig::default(),
+            context: crate::context::ContextConfig::default(),
+            thinking: crate::context::ThinkingConfig::default(),
         }
     }
 }
@@ -678,6 +687,10 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub interaction: InteractionConfig,
     #[serde(default)]
+    pub context: crate::context::ContextConfig,
+    #[serde(default)]
+    pub thinking: crate::context::ThinkingConfig,
+    #[serde(default)]
     pub providers: HashMap<String, RuntimeProviderConfig>,
 }
 
@@ -758,6 +771,8 @@ impl Default for RuntimeConfig {
             swarm: SwarmConfig::default(),
             voice: VoiceConfig::default(),
             interaction: InteractionConfig::default(),
+            context: crate::context::ContextConfig::default(),
+            thinking: crate::context::ThinkingConfig::default(),
             providers: HashMap::new(),
         }
     }

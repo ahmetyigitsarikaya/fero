@@ -94,6 +94,14 @@ pub struct SwarmTaskSpec {
     pub wall_timeout_secs: u64,
     #[serde(default)]
     pub require_finish_subtask: bool,
+    #[serde(default)]
+    pub thinking_mode: Option<fero_protocol::ThinkingMode>,
+    #[serde(default)]
+    pub context_profile: Option<fero_protocol::ContextProfile>,
+    #[serde(default)]
+    pub context_limit_tokens: Option<u32>,
+    #[serde(default)]
+    pub max_steps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -415,6 +423,10 @@ impl SwarmCoordinator {
                 extra_capabilities: Vec::new(),
                 wall_timeout_secs: 0,
                 require_finish_subtask: true,
+                thinking_mode: None,
+                context_profile: None,
+                context_limit_tokens: None,
+                max_steps: None,
             })
             .collect();
         self.spawn_batch(parent_session_id, tasks, auto_merge, cancel_token)
@@ -527,6 +539,10 @@ impl SwarmCoordinator {
                         extra_capabilities: Vec::new(),
                         wall_timeout_secs: 0,
                         require_finish_subtask: true,
+                        thinking_mode: None,
+                        context_profile: None,
+                        context_limit_tokens: None,
+                        max_steps: None,
                     }
                 })
                 .collect();
@@ -590,6 +606,38 @@ impl SwarmCoordinator {
         timeout_secs: Option<u64>,
         cancel_token: CancellationToken,
     ) -> Result<SwarmTaskResult> {
+        self.spawn_single_on_demand_with_options(
+            parent_session_id,
+            role,
+            task,
+            owned_paths,
+            extra_capabilities,
+            timeout_secs,
+            None,
+            None,
+            None,
+            None,
+            cancel_token,
+        )
+        .await
+    }
+
+    /// Spawn a single on-demand sub-agent with explicit `ThinkingMode` and `ContextProfile` overrides.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_single_on_demand_with_options(
+        &self,
+        parent_session_id: Uuid,
+        role: String,
+        task: String,
+        owned_paths: Vec<String>,
+        extra_capabilities: Vec<fero_protocol::CapabilityTag>,
+        timeout_secs: Option<u64>,
+        thinking_mode: Option<fero_protocol::ThinkingMode>,
+        context_profile: Option<fero_protocol::ContextProfile>,
+        context_limit_tokens: Option<u32>,
+        max_steps: Option<u32>,
+        cancel_token: CancellationToken,
+    ) -> Result<SwarmTaskResult> {
         let spec = SwarmTaskSpec {
             name: format!(
                 "{}-{}",
@@ -619,6 +667,10 @@ impl SwarmCoordinator {
             extra_capabilities,
             wall_timeout_secs: timeout_secs.unwrap_or(0),
             require_finish_subtask: true,
+            thinking_mode,
+            context_profile,
+            context_limit_tokens,
+            max_steps,
         };
         let mut res = self
             .spawn_batch(
@@ -1215,6 +1267,11 @@ impl SwarmCoordinator {
                 wall_timeout_secs: spec.wall_timeout_secs,
                 handoff_context: None,
                 require_finish_subtask: spec.require_finish_subtask,
+                thinking_mode: spec.thinking_mode,
+                context_profile: spec.context_profile,
+                context_limit_tokens: spec.context_limit_tokens,
+                max_steps: spec.max_steps,
+                inherit_full_capabilities: self.config.swarm.defaults.inherit_full_capabilities,
             },
         )
         .await;
@@ -1449,6 +1506,11 @@ impl SwarmCoordinator {
                 wall_timeout_secs: 0,
                 handoff_context: None,
                 require_finish_subtask: false,
+                thinking_mode: None,
+                context_profile: None,
+                context_limit_tokens: None,
+                max_steps: None,
+                inherit_full_capabilities: self.config.swarm.defaults.inherit_full_capabilities,
             },
         )
         .await;
@@ -1537,6 +1599,11 @@ impl SwarmCoordinator {
                 wall_timeout_secs: 0,
                 handoff_context: None,
                 require_finish_subtask: false,
+                thinking_mode: None,
+                context_profile: None,
+                context_limit_tokens: None,
+                max_steps: None,
+                inherit_full_capabilities: self.config.swarm.defaults.inherit_full_capabilities,
             },
         )
         .await;
