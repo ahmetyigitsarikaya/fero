@@ -1,5 +1,7 @@
 # Rust build artifacts
 /target/
+/dist-bundle/
+*.zip
 **/*.rs.bk
 
 # Frontend dependencies (dist/ is kept for standalone zero-Node cargo builds)
