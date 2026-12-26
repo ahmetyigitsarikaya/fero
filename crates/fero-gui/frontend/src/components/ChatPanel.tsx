@@ -1589,7 +1589,9 @@ export function ChatPanel({
                           </span>
                         </span>
                         <span className="mono" style={{ fontSize: 10.5, color: "var(--text-muted)", flexShrink: 0 }}>
-                          {sub.tokens_used > 0 ? `${sub.tokens_used} tok` : sub.status}
+                          {sub.tokens_used > 0
+                            ? `Top: ${sub.tokens_used >= 1000 ? `${(sub.tokens_used / 1000).toFixed(1)}K` : sub.tokens_used}`
+                            : sub.status}
                         </span>
                       </div>
 
@@ -1613,18 +1615,31 @@ export function ChatPanel({
                                   : "Model failover occurred"
                               }
                             >
-                              {sub.previousProvider}/{sub.previousModel}
+                              {sub.previousModel?.toLowerCase().startsWith(`${(sub.previousProvider ?? "").toLowerCase()}/`)
+                                ? sub.previousModel
+                                : `${sub.previousProvider}/${sub.previousModel}`}
                               <ArrowRight size={9} />
-                              {sub.provider}/{sub.model}
+                              {sub.model?.toLowerCase().startsWith(`${(sub.provider ?? "").toLowerCase()}/`)
+                                ? sub.model
+                                : `${sub.provider}/${sub.model}`}
                             </span>
+                          ) : sub.model?.toLowerCase().startsWith(`${(sub.provider || "active").toLowerCase()}/`) ? (
+                            sub.model
                           ) : (
                             `${sub.provider || "active"}/${sub.model || "model"}`
                           )}
                         </span>
 
                         {lastTool && (
-                          <span className="mono" style={{ fontSize: 10, color: "var(--accent-cyan)" }}>
+                          <span
+                            className="mono"
+                            style={{ fontSize: 10, color: lastTool.status === "err" || lastTool.status === "aborted" ? "var(--accent-rose, #f87171)" : "var(--accent-cyan)" }}
+                            title={sub.error ?? undefined}
+                          >
                             {lastTool.tool} ({lastTool.status})
+                            {(lastTool.status === "err" || lastTool.status === "aborted") && sub.error
+                              ? ` · ${sub.error.slice(0, 36)}`
+                              : ""}
                           </span>
                         )}
                       </div>

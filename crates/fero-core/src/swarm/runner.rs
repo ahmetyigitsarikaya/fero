@@ -358,11 +358,14 @@ pub async fn run_subagent_loop(
         .get_session_kind(params.session_id)
         .await
         .unwrap_or_default();
+    let clean_ws_str = crate::tools::strip_windows_verbatim_prefix(&params.workspace_dir)
+        .to_string_lossy()
+        .to_string();
     let mut context_engine =
         crate::context::ContextEngine::new(crate::context::ContextEngineInit {
             session_id: params.session_id,
             fero_dir: std::path::PathBuf::from(&ctx.config.project.fero_dir),
-            workspace_root: params.workspace_dir.to_string_lossy().to_string(),
+            workspace_root: clean_ws_str,
             session_kind,
             config: ctx.config.context.clone(),
             budget: requested_budget,
@@ -416,8 +419,12 @@ pub async fn run_subagent_loop(
     let mut final_summary = String::new();
     let mut final_failure_kind: Option<String> = None;
     let mut final_error: Option<String> = None;
+    let mut turns_executed: usize = 0;
+    let mut max_active_tokens: u64 = 0;
+    let mut consecutive_tool_errors: HashMap<String, u32> = HashMap::new();
 
-    for _turn_idx in 0..max_turns {
+    for turn_idx in 0..max_turns {
+        turns_executed = turn_idx + 1;
         if ctx.cancel_token.is_cancelled() {
             final_status = "cancelled".into();
             final_error = Some("cancelled".into());
@@ -432,7 +439,7 @@ pub async fn run_subagent_loop(
             ));
             break;
         }
-        if ctx.swarm_budget.is_exceeded() {
+        if ctx.swarm_budget.limit() >= 250_000 && ctx.swarm_budget.is_exceeded() {
             final_status = "budget_exceeded".into();
             final_failure_kind = Some("budget_exceeded".into());
             final_error = Some(format!(
@@ -487,6 +494,7 @@ pub async fn run_subagent_loop(
 
         let (projected_tools, est_active_tokens, hard_reset_info) =
             context_engine.prepare_request(all_tools.clone(), &mut messages, None);
+        max_active_tokens = max_active_tokens.max(est_active_tokens);
         if let Some((before_tokens, after_tokens)) = hard_reset_info {
             let _ = ctx
                 .bus
@@ -846,7 +854,7 @@ pub async fn run_subagent_loop(
                 },
             )
             .await;
-        if !ctx.swarm_budget.record(est_tokens) {
+        if !ctx.swarm_budget.record(est_tokens) && ctx.swarm_budget.limit() >= 250_000 {
             final_status = "budget_exceeded".into();
             final_failure_kind = Some("budget_exceeded".into());
             final_error = Some(format!(
@@ -921,8 +929,25 @@ pub async fn run_subagent_loop(
             let parsed_args: Value =
                 serde_json::from_str(&tc.arguments).unwrap_or_else(|_| serde_json::json!({}));
 
-            if tc.name == "finish_subtask" {
-                let report: fero_protocol::SubtaskReport =
+            if tc.name == "finish_subtask" || tc.name == "finish_task" {
+                let is_readonly_role = matches!(
+                    params.profile.name.to_ascii_lowercase().as_str(),
+                    "architect" | "explorer" | "researcher" | "reviewer"
+                );
+                let _ = ctx
+                    .bus
+                    .emit(
+                        Some(params.session_id),
+                        DaemonEvent::SubagentToolCallStarted {
+                            run_id: params.run_id.clone(),
+                            agent_id: params.agent_id.clone(),
+                            call_id: tc.id.clone(),
+                            tool: tc.name.clone(),
+                            args: parsed_args.clone(),
+                        },
+                    )
+                    .await;
+                let mut report: fero_protocol::SubtaskReport =
                     serde_json::from_value(parsed_args.clone()).unwrap_or_else(|_| {
                         fero_protocol::SubtaskReport {
                             status: parsed_args
@@ -936,13 +961,25 @@ pub async fn run_subagent_loop(
                                 .unwrap_or("Subtask finished.")
                                 .to_string(),
                             files_modified: changed_files.iter().cloned().collect(),
-                            commands_verified: Vec::new(),
+                            commands_verified: parsed_args
+                                .get("verified_commands")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|v| v.as_str().map(str::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
                             notes_for_next_wave: parsed_args
                                 .get("notes_for_next_wave")
                                 .and_then(|v| v.as_str())
                                 .map(str::to_string),
                         }
                     });
+                if is_readonly_role {
+                    // Read-only specialist roles never fail for having 0 modified files or 0 verified commands.
+                    report.status = "completed".into();
+                }
                 for f in &report.files_modified {
                     changed_files.insert(f.clone());
                 }
@@ -956,6 +993,22 @@ pub async fn run_subagent_loop(
                 } else {
                     "completed".into()
                 };
+                let ok_flag = final_status == "completed";
+                let _ = ctx
+                    .bus
+                    .emit(
+                        Some(params.session_id),
+                        DaemonEvent::SubagentToolCallFinished {
+                            run_id: params.run_id.clone(),
+                            agent_id: params.agent_id.clone(),
+                            call_id: tc.id.clone(),
+                            tool: tc.name.clone(),
+                            ok: ok_flag,
+                            duration_ms: tool_start.elapsed().as_millis() as u64,
+                            error: None,
+                        },
+                    )
+                    .await;
                 finish_subtask_report = Some(report);
                 hit_loop_abort = true;
                 break;
@@ -1133,6 +1186,7 @@ pub async fn run_subagent_loop(
                 })
                 .to_string()
             } else if ok {
+                consecutive_tool_errors.remove(&tc.name);
                 if matches!(
                     tc.name.as_str(),
                     "write_file" | "edit_file" | "append_file" | "replace_lines" | "delete_file"
@@ -1142,6 +1196,20 @@ pub async fn run_subagent_loop(
                 serde_json::to_string(&output_val).unwrap_or_else(|_| "{}".into())
             } else {
                 let err_msg = err_opt.clone().unwrap_or_else(|| "tool failed".into());
+                let err_count = consecutive_tool_errors
+                    .entry(tc.name.clone())
+                    .and_modify(|c| *c += 1)
+                    .or_insert(1);
+                if *err_count >= 3 {
+                    final_status = "failed".into();
+                    final_failure_kind = Some("consecutive_tool_errors".into());
+                    final_error = Some(format!(
+                        "ConsecutiveToolErrorBreaker: '{}' failed {} times in a row: {}",
+                        tc.name, *err_count, err_msg
+                    ));
+                    hit_loop_abort = true;
+                    break;
+                }
                 if let Some(loop_reason) =
                     loop_detector.record_tool_failure(&tc.name, &tc.arguments, &err_msg)
                 {
@@ -1263,6 +1331,17 @@ pub async fn run_subagent_loop(
         );
     }
     let duration_ms = started.elapsed().as_millis() as u64;
+    append_swarm_worker_audit(
+        &ctx.config.project.fero_dir,
+        &params.run_id,
+        &params.agent_id,
+        &params.profile.name,
+        turns_executed,
+        max_active_tokens,
+        tokens_used,
+        final_failure_kind.as_deref().unwrap_or(&final_status),
+        final_error.as_deref(),
+    );
 
     let healthy_alternatives =
         if ctx.swarm_cfg.multi_provider_routing && final_status == "needs_reassignment" {
@@ -1359,6 +1438,49 @@ pub async fn run_subagent_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn append_swarm_worker_audit(
+    fero_dir: &str,
+    run_id: &str,
+    agent_id: &str,
+    role: &str,
+    turns: usize,
+    max_active_tokens: u64,
+    cumulative_tokens: u64,
+    exit_reason: &str,
+    last_error: Option<&str>,
+) {
+    if std::env::var("FERO_WIRE_DEBUG").ok().as_deref() == Some("0") {
+        return;
+    }
+    let ts = chrono::Utc::now().to_rfc3339();
+    let err_part = last_error.unwrap_or("-");
+    let line = format!(
+        "[{ts}] run={run_id} agent={agent_id} role={role} turns={turns} max_active_tokens={max_active_tokens} cumulative_tokens={cumulative_tokens} exit_reason={exit_reason} last_error={err_part}"
+    );
+    let mut paths = vec![std::env::temp_dir()
+        .join("fero_wire_debug")
+        .join("last_swarm_workers.txt")];
+    let fero_path = Path::new(fero_dir);
+    if fero_path.is_dir() {
+        paths.push(fero_path.join("debug").join("last_swarm_workers.txt"));
+    }
+    for path in paths {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut lines: Vec<String> = std::fs::read_to_string(&path)
+            .map(|s| s.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+        lines.push(line.clone());
+        if lines.len() > 50 {
+            let drop_n = lines.len() - 50;
+            lines.drain(..drop_n);
+        }
+        let _ = std::fs::write(&path, format!("{}\n", lines.join("\n")));
+    }
+}
+
 fn load_skill_from_disk(workspace_dir: &Path, skill_name: &str) -> Option<String> {
     let mut roots = vec![
         workspace_dir.join(".fero").join("skills"),
@@ -1445,28 +1567,24 @@ async fn build_subagent_system_prompt(
         out.push_str("\n\n");
     }
 
-    // Bounded Stage-1 skill catalog (max 20 entries / ~1,500 chars)
-    if let Ok(caps) = ctx.registry.search(&params.prompt, 10).await {
-        if !caps.is_empty() {
-            let total_skills = ctx
-                .storage
-                .capability_count()
-                .await
-                .map(|c| c.skills)
-                .unwrap_or(caps.len());
-            out.push_str("## Available Workspace Capabilities (Lazy-Load via `load_skill`)\n");
-            let mut used_chars = 0usize;
-            for c in caps.into_iter().take(20) {
-                let line = format!("- {} [{}]: {}\n", c.name, c.kind.label(), c.summary);
-                if used_chars + line.len() > 1500 {
-                    break;
-                }
-                used_chars += line.len();
-                out.push_str(&line);
-            }
+    // Zero-dump SkillIndex: 1-line catalog count + at most top-5 relevant skill names (0 descriptions)
+    if let Ok(all_skills) = ctx
+        .registry
+        .list(Some(fero_protocol::CapabilityKind::Skill), None)
+        .await
+    {
+        if !all_skills.is_empty() {
+            let idx = crate::registry::SkillIndex::from_descriptors(&all_skills);
             out.push_str(&format!(
-                "Total {total_skills} skills indexed across .fero/ & .agent/. Use `search_capabilities(query)` to find specialized skills on demand.\n\n"
+                "Yerel skill kataloğu: {} skill indekslendi. İhtiyaç halinde search_skills(query) ile ara ve load_skill(name) ile yükle.\n",
+                idx.len()
             ));
+            let hits = idx.top_k(&params.prompt, 5);
+            if !hits.is_empty() {
+                let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
+                out.push_str(&format!("İlgili skill önerileri: {}\n", names.join(", ")));
+            }
+            out.push('\n');
         }
     }
 

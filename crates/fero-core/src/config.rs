@@ -50,12 +50,13 @@ pub async fn find_project_root(start_dir: Option<PathBuf>) -> anyhow::Result<Pat
 /// Resolve all Fero directories relative to the project root.
 /// Creates `<root>/.fero/state/` lazily (only when the daemon actually runs).
 pub fn resolve_project_dirs(root: &Path) -> ProjectDirs {
-    let fero_dir = root.join(".fero");
-    let agent_dir = root.join(".agent");
+    let clean_root = crate::tools::strip_windows_verbatim_prefix(root);
+    let fero_dir = clean_root.join(".fero");
+    let agent_dir = clean_root.join(".agent");
     let state_dir = fero_dir.join("state");
 
     ProjectDirs {
-        root: root.to_path_buf(),
+        root: clean_root,
         fero_dir: fero_dir.clone(),
         agent_dir,
         state_dir: state_dir.clone(),

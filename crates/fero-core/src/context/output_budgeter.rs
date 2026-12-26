@@ -108,9 +108,20 @@ impl ToolOutputBudgeter {
             _ => raw.to_string(),
         };
 
+        let is_shell = matches!(tool_name, "run_shell" | "run_terminal" | "terminal_output");
+        let is_shell_error = is_shell
+            && (cleaned.contains("\"ok\":false")
+                || cleaned.contains("Error:")
+                || cleaned.contains("SyntaxError:")
+                || cleaned.contains("AssertionError:")
+                || cleaned.contains("error[E")
+                || cleaned.contains("exit_code") && !cleaned.contains("\"exit_code\":0"));
+
         let (max_bytes, max_lines) = match tool_name {
             "read_file" => (self.max_read_bytes, self.max_read_lines),
-            "run_shell" | "run_terminal" | "terminal_output" => (self.max_shell_bytes, 140),
+            "run_shell" | "run_terminal" | "terminal_output" => {
+                (self.max_shell_bytes.max(2560), 140)
+            }
             "grep_search" | "glob_files" => (self.max_read_bytes, self.max_search_matches + 10),
             n if n.starts_with("browser_") => (self.max_browser_bytes, 160),
             _ => (self.max_read_bytes, 240),
@@ -121,34 +132,68 @@ impl ToolOutputBudgeter {
             return (cleaned, 0);
         }
 
-        let spill_ref = self.spill_text(call_id, &cleaned);
+        // Pretty-print single-line/compact JSON before spilling so `read_spill(start_line, end_line)` works line-by-line.
+        let spill_payload = if lines.len() <= 3 {
+            if let Ok(val) = serde_json::from_str::<Value>(&cleaned) {
+                serde_json::to_string_pretty(&val).unwrap_or_else(|_| cleaned.clone())
+            } else {
+                cleaned.clone()
+            }
+        } else {
+            cleaned.clone()
+        };
+        let spill_lines = spill_payload.lines().count().max(1);
+        let spill_ref = self.spill_text(call_id, &spill_payload);
         let spill_note = match spill_ref {
             Some(ref id) => format!(
                 "\n[Truncated from {} bytes / {} lines. Full output saved: read_spill(id=\"{id}\", start_line=1, end_line=200)]",
                 cleaned.len(),
-                lines.len()
+                spill_lines
             ),
             None => format!(
                 "\n[Truncated from {} bytes / {} lines]",
                 cleaned.len(),
-                lines.len()
+                spill_lines
             ),
         };
 
-        let bounded = if matches!(tool_name, "run_shell" | "run_terminal" | "terminal_output")
-            && lines.len() > 85
-        {
-            // Keep first 25 + last 60 lines so errors and final exit summary are preserved.
-            let head = lines[..25].join("\n");
-            let tail = lines[lines.len().saturating_sub(60)..].join("\n");
-            let mut combined = format!(
-                "{head}\n... ({} lines omitted) ...\n{tail}",
-                lines.len() - 85
-            );
-            if combined.len() > max_bytes {
-                combined.truncate(max_bytes);
+        let bounded = if is_shell && (lines.len() > 85 || is_shell_error) {
+            if lines.len() <= 3 {
+                // Single-line JSON shell output: preserve head + tail safely (never empty)
+                let head = slice_utf8_prefix(&cleaned, 1500.min(max_bytes / 2));
+                let tail = slice_utf8_suffix(&cleaned, 1500.min(max_bytes / 2));
+                format!("{head}\n...\n{tail}{spill_note}")
+            } else {
+                // Keep first 15 + last 45 lines so errors and final exit summary are preserved.
+                let head_n = 15.min(lines.len());
+                let tail_n = 45.min(lines.len().saturating_sub(head_n));
+                let head = lines[..head_n].join("\n");
+                let tail = lines[lines.len().saturating_sub(tail_n)..].join("\n");
+                let mut combined = if head_n + tail_n < lines.len() {
+                    format!(
+                        "{head}\n... ({} lines omitted) ...\n{tail}",
+                        lines.len() - head_n - tail_n
+                    )
+                } else {
+                    cleaned.clone()
+                };
+                if combined.len() > max_bytes {
+                    // For failed shell outputs, keep the tail (stack trace / error) over the head.
+                    if is_shell_error {
+                        combined = slice_utf8_suffix(&combined, max_bytes).to_string();
+                    } else {
+                        combined = slice_utf8_prefix(&combined, max_bytes).to_string();
+                    }
+                }
+                format!("{combined}{spill_note}")
             }
-            format!("{combined}{spill_note}")
+        } else if lines.len() <= 2 {
+            // Single-line / compact JSON or minified output: UTF-8 safe head + tail preview (never empty!)
+            let head_budget = 3500.min((max_bytes * 3) / 4);
+            let tail_budget = 1000.min(max_bytes / 4);
+            let head = slice_utf8_prefix(&cleaned, head_budget);
+            let tail = slice_utf8_suffix(&cleaned, tail_budget);
+            format!("{head}\n...\n{tail}{spill_note}")
         } else {
             let mut acc = String::with_capacity(max_bytes.min(cleaned.len()) + 160);
             for (idx, line) in lines.iter().enumerate() {
@@ -160,13 +205,40 @@ impl ToolOutputBudgeter {
                 }
                 acc.push_str(line);
             }
-            format!("{acc}{spill_note}")
+            if acc.is_empty() {
+                let head = slice_utf8_prefix(&cleaned, max_bytes.min(3500));
+                format!("{head}{spill_note}")
+            } else {
+                format!("{acc}{spill_note}")
+            }
         };
 
         let saved_chars = cleaned.len().saturating_sub(bounded.len());
         let saved_tokens = (saved_chars as f64 / 3.7).round() as u64;
         (bounded, saved_tokens)
     }
+}
+
+fn slice_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut idx = max_bytes;
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    &s[..idx]
+}
+
+fn slice_utf8_suffix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut idx = s.len().saturating_sub(max_bytes);
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    &s[idx..]
 }
 
 /// Strip ANSI escape sequences and `\r` carriage-return progress bar spam.

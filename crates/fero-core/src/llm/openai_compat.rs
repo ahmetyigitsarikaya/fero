@@ -3,6 +3,7 @@
 //! NVIDIA NIM, Ollama, LM Studio, llama.cpp / llama-server, vLLM, and Custom endpoints.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -452,6 +453,30 @@ impl LlmProvider for OpenAiCompatProvider {
                 use_tool_choice_required,
                 include_suppress_thinking,
             );
+            let total_body_bytes = serde_json::to_string(&body).map(|s| s.len()).unwrap_or(0);
+            let message_bytes: Vec<usize> = body
+                .get("messages")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tools_count = body
+                .get("tools")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            tracing::info!(
+                model = %request.model,
+                total_body_bytes,
+                messages_count = message_bytes.len(),
+                ?message_bytes,
+                tools_count,
+                "OpenAI-compat outgoing wire payload"
+            );
+            write_wire_request_dump(&url, &request.model, &body);
             let resp = self.send_request(&url, &body, auth.as_deref()).await?;
 
             if resp.status().is_success() {
@@ -546,6 +571,9 @@ impl LlmProvider for OpenAiCompatProvider {
                     "failed to parse JSON completion: {e}"
                 )))
             })?;
+            if let Some(usage) = json.get("usage").filter(|u| !u.is_null()) {
+                append_wire_usage_dump(usage);
+            }
             let chunks = Self::parse_non_streaming_json(&json, mistral);
             return Ok(Box::pin(futures_util::stream::iter(
                 chunks.into_iter().map(Ok),
@@ -735,19 +763,29 @@ impl OpenAiSseAssembler {
 
         // Handle usage (including final `choices: []` chunk when `stream_options.include_usage` is true)
         if let Some(usage) = json.get("usage").filter(|u| !u.is_null()) {
+            let prompt_tokens = usage
+                .get("prompt_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            let completion_tokens = usage
+                .get("completion_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            let total_tokens = usage
+                .get("total_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32;
+            tracing::info!(
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                "OpenAI-compat API usage reported"
+            );
+            append_wire_usage_dump(usage);
             out.push(LlmChunk::Usage {
-                prompt_tokens: usage
-                    .get("prompt_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32,
-                completion_tokens: usage
-                    .get("completion_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32,
-                total_tokens: usage
-                    .get("total_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u32,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
             });
         }
 
@@ -824,6 +862,143 @@ impl OpenAiSseAssembler {
                             });
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+fn wire_debug_enabled() -> bool {
+    std::env::var("FERO_WIRE_DEBUG")
+        .map(|v| v.trim() != "0")
+        .unwrap_or(true)
+}
+
+fn wire_debug_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![std::env::temp_dir().join("fero_wire_debug")];
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join(".fero").is_dir() {
+            dirs.push(cwd.join(".fero").join("debug"));
+        }
+    }
+    dirs
+}
+
+fn atomic_write_file(path: &Path, contents: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, contents).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::write(path, contents);
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn preview_head_tail(text: &str, head_chars: usize, tail_chars: usize) -> String {
+    let total_chars = text.chars().count();
+    if total_chars <= head_chars + tail_chars + 16 {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(head_chars).collect();
+    let tail: String = text
+        .chars()
+        .skip(total_chars.saturating_sub(tail_chars))
+        .collect();
+    format!("{head} ... [+{total_chars} chars] ... {tail}")
+}
+
+fn write_wire_request_dump(endpoint: &str, model: &str, body: &Value) {
+    if !wire_debug_enabled() {
+        return;
+    }
+    let pretty_json = serde_json::to_string_pretty(body).unwrap_or_else(|_| body.to_string());
+    let compact_len = serde_json::to_string(body).map(|s| s.len()).unwrap_or(0);
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let ts = chrono::Utc::now().to_rfc3339();
+    let mut audit = String::with_capacity(2048);
+    audit.push_str(&format!(
+        "timestamp: {ts}\n\
+         binary_version: {} ({profile})\n\
+         model: {model}\n\
+         endpoint: {endpoint}\n\
+         total_body_bytes: {compact_len}\n\n",
+        env!("CARGO_PKG_VERSION"),
+    ));
+
+    audit.push_str("=== MESSAGES ===\n");
+    if let Some(msgs) = body.get("messages").and_then(Value::as_array) {
+        for (i, m) in msgs.iter().enumerate() {
+            let role = m.get("role").and_then(Value::as_str).unwrap_or("?");
+            let m_bytes = serde_json::to_string(m).map(|s| s.len()).unwrap_or(0);
+            let content_str = m
+                .get("content")
+                .map(|c| {
+                    c.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| c.to_string())
+                })
+                .unwrap_or_default();
+            let chars = content_str.chars().count();
+            let preview = preview_head_tail(&content_str, 200, 120);
+            audit.push_str(&format!(
+                "messages[{i}] role={role} bytes={m_bytes} chars={chars}\n  {preview}\n"
+            ));
+        }
+    }
+
+    audit.push_str("\n=== TOOLS ===\n");
+    if let Some(tools) = body.get("tools").and_then(Value::as_array) {
+        let tools_total_bytes = serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
+        audit.push_str(&format!(
+            "tools_count: {}\ntools_total_bytes: {tools_total_bytes}\n",
+            tools.len()
+        ));
+        let mut by_size: Vec<(String, usize)> = tools
+            .iter()
+            .map(|t| {
+                let name = t
+                    .get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("?")
+                    .to_string();
+                let sz = serde_json::to_string(t).map(|s| s.len()).unwrap_or(0);
+                (name, sz)
+            })
+            .collect();
+        by_size.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (name, sz) in by_size {
+            audit.push_str(&format!("  - {name}: {sz} B\n"));
+        }
+    } else {
+        audit.push_str("tools_count: 0\ntools_total_bytes: 0\n");
+    }
+
+    for dir in wire_debug_dirs() {
+        atomic_write_file(&dir.join("last_llm_request.json"), pretty_json.as_bytes());
+        atomic_write_file(&dir.join("last_llm_audit.txt"), audit.as_bytes());
+    }
+}
+
+fn append_wire_usage_dump(raw_usage: &Value) {
+    if !wire_debug_enabled() {
+        return;
+    }
+    let pretty_usage =
+        serde_json::to_string_pretty(raw_usage).unwrap_or_else(|_| raw_usage.to_string());
+    let block = format!("\n=== RAW USAGE ===\n{pretty_usage}\n");
+    for dir in wire_debug_dirs() {
+        let audit_path = dir.join("last_llm_audit.txt");
+        if audit_path.exists() {
+            if let Ok(mut existing) = std::fs::read_to_string(&audit_path) {
+                if !existing.contains("=== RAW USAGE ===") {
+                    existing.push_str(&block);
+                    atomic_write_file(&audit_path, existing.as_bytes());
                 }
             }
         }

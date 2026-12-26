@@ -196,7 +196,8 @@ pub fn validate_plan_document(plan: &PlanDocument) -> Result<()> {
                 "plan task '{id}' title cannot be empty"
             )));
         }
-        let role_norm = task.role.trim().to_ascii_lowercase();
+        let role_norm =
+            crate::swarm::profiles::normalize_role_alias(&task.role).to_ascii_lowercase();
         if !VALID_PLAN_ROLES.contains(&role_norm.as_str()) {
             return Err(CoreError::InvalidParams(format!(
                 "plan task '{id}' has invalid role '{}'; expected one of: {}",
@@ -410,6 +411,12 @@ fn owned_paths_overlap(a: &[String], b: &[String]) -> bool {
 /// code-producing tasks with overlapping `owned_paths`. Validates acyclicity and populates
 /// 1-indexed `task.wave`, returning ordered wave task-ID buckets.
 pub fn enforce_wave_dependencies(plan: &mut PlanDocument) -> Result<Vec<Vec<String>>> {
+    for task in &mut plan.tasks {
+        let normalized = crate::swarm::profiles::normalize_role_alias(&task.role);
+        if !normalized.is_empty() {
+            task.role = normalized.to_ascii_lowercase();
+        }
+    }
     let code_ids: Vec<String> = plan
         .tasks
         .iter()

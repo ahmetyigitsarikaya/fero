@@ -893,10 +893,16 @@ export function SwarmWorktreeView({
                           <span className="mono" style={{ color: "var(--text-secondary)" }}>
                             {hasFailover ? (
                               <span className="failover-pill">
-                                {run.previousProvider}/{run.previousModel}
+                                {run.previousModel?.toLowerCase().startsWith(`${(run.previousProvider ?? "").toLowerCase()}/`)
+                                  ? run.previousModel
+                                  : `${run.previousProvider}/${run.previousModel}`}
                                 <ArrowRight size={10} />
-                                {run.provider}/{run.model}
+                                {run.model?.toLowerCase().startsWith(`${(run.provider ?? "").toLowerCase()}/`)
+                                  ? run.model
+                                  : `${run.provider}/${run.model}`}
                               </span>
+                            ) : run.model?.toLowerCase().startsWith(`${(run.provider || "active").toLowerCase()}/`) ? (
+                              run.model
                             ) : (
                               `${run.provider || "active"}/${run.model || "model"}`
                             )}

@@ -1135,7 +1135,7 @@ pub fn parse_replace_lines_args(args: &Value) -> Result<(&str, usize, usize, &st
 }
 
 const GREP_V2_IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target", ".fero", ".agent"];
-const GLOB_IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target"];
+const GLOB_IGNORED_DIRS: &[&str] = &[".git", "node_modules", "target", ".fero", ".agent"];
 const MAX_HTTP_PROBE_BODY_BYTES: usize = 4096;
 
 /// Native Rust regex search across workspace files with optional path scoping, glob filtering,

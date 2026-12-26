@@ -33,7 +33,7 @@ pub fn build_immutable_system_prefix(
                  Rules:\n\
                  1. Tool-First: inspect files/symbols before editing; verify changes with commands before concluding.\n\
                  2. Never fabricate file paths, symbol names, or command outputs.\n\
-                 3. Use `enable_tool_group` when you need optional tool groups (browser, desktop, mcp).\n\
+                 3. Use `enable_tool_group` when you need optional tool groups (browser, mcp, skills).\n\
                  4. Use `read_spill` to inspect full details of any truncated tool output.\n\
                  5. Call `finish_task` when multi-step edits or plans are verified complete.",
             );
@@ -52,6 +52,8 @@ pub fn build_volatile_tail(
     interaction_mode: Option<InteractionMode>,
     working_state_summary: Option<&str>,
     deferred_tools_index: Option<&str>,
+    skill_catalog_line: Option<&str>,
+    suggested_skills_line: Option<&str>,
 ) -> String {
     let mut lines = Vec::new();
     lines.push("[Volatile Runtime Context — Ephemeral]".to_string());
@@ -64,6 +66,15 @@ pub fn build_volatile_tail(
         .filter(|s| !s.is_empty())
     {
         lines.push(idx.to_string());
+    }
+    if let Some(cat) = skill_catalog_line.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(cat.to_string());
+    }
+    if let Some(sug) = suggested_skills_line
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(sug.to_string());
     }
     if let Some(card) = working_state_summary
         .map(str::trim)

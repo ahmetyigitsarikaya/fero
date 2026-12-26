@@ -201,8 +201,12 @@ export function TopBar({
   );
 
   const ratio = Math.min(1, maxTokens > 0 ? tokensUsed / maxTokens : 0);
+  const rawProv = health?.active_provider || health?.provider || "";
+  const rawMod = health?.active_model || health?.model || "";
   const modelLabel = health
-    ? `${health.active_provider || health.provider}/${health.active_model || health.model}`
+    ? rawMod.toLowerCase().startsWith(`${rawProv.toLowerCase()}/`)
+      ? rawMod
+      : `${rawProv}/${rawMod}`
     : "offline";
 
   return (

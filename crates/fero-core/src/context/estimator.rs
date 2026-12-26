@@ -161,6 +161,32 @@ impl TokenTracker {
                 self.latest_active_tokens = prompt_tok;
                 self.cumulative_session_tokens =
                     self.cumulative_session_tokens.saturating_add(prompt_tok);
+                let est_sum = self.latest_breakdown.system
+                    + self.latest_breakdown.tools
+                    + self.latest_breakdown.history
+                    + self.latest_breakdown.tool_outputs
+                    + self.latest_breakdown.vision;
+                if est_sum > 0 && est_sum != prompt_tok {
+                    let ratio = (prompt_tok as f64) / (est_sum as f64);
+                    let sys = ((self.latest_breakdown.system as f64) * ratio).round() as u64;
+                    let tools = ((self.latest_breakdown.tools as f64) * ratio).round() as u64;
+                    let hist = ((self.latest_breakdown.history as f64) * ratio).round() as u64;
+                    let outs = ((self.latest_breakdown.tool_outputs as f64) * ratio).round() as u64;
+                    let vis = ((self.latest_breakdown.vision as f64) * ratio).round() as u64;
+                    let scaled_sum = sys + tools + hist + outs + vis;
+                    let adj_tools = if scaled_sum < prompt_tok {
+                        tools.saturating_add(prompt_tok - scaled_sum)
+                    } else {
+                        tools.saturating_sub(scaled_sum - prompt_tok)
+                    };
+                    self.latest_breakdown = TokenBreakdown {
+                        system: sys,
+                        tools: adj_tools,
+                        history: hist,
+                        tool_outputs: outs,
+                        vision: vis,
+                    };
+                }
             }
         } else {
             self.cumulative_session_tokens = self

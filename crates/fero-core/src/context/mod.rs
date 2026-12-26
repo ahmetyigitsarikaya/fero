@@ -41,6 +41,9 @@ pub struct ContextEngine {
     pub working_state: WorkingStateCard,
     pub immutable_prefix: String,
     pub was_clamped: bool,
+    pub is_chitchat: bool,
+    pub total_skills_count: usize,
+    pub suggested_skill_names: Vec<String>,
 }
 
 /// Initialization parameters for `ContextEngine`.
@@ -116,7 +119,20 @@ impl ContextEngine {
             working_state,
             immutable_prefix,
             was_clamped,
+            is_chitchat: false,
+            total_skills_count: 0,
+            suggested_skill_names: Vec::new(),
         }
+    }
+
+    pub fn set_user_prompt(&mut self, prompt: &str) {
+        self.is_chitchat = ScopedToolProjector::is_chitchat_prompt(prompt);
+        self.projector.pre_route_prompt(prompt);
+    }
+
+    pub fn set_skill_context(&mut self, total_count: usize, suggested_names: Vec<String>) {
+        self.total_skills_count = total_count;
+        self.suggested_skill_names = suggested_names.into_iter().take(5).collect();
     }
 
     /// Run pre-flight optimization before an LLM call:
@@ -140,22 +156,42 @@ impl ContextEngine {
             self.budget.mask_observations_after_turns.max(1) as usize,
             self.thinking.strip_historical_thinking && self.config.strip_historical_thinking,
             self.config.rolling_vision_max_frames.max(1) as usize,
+            Some(&self.budgeter.spill_root),
         );
         self.tracker.record_saved(saved);
 
         // Layer 2: Replace single volatile tail block in-place
-        let state_summary = if self.working_state.active_goal.is_empty()
-            && self.working_state.modified_files.is_empty()
+        let state_summary = if self.is_chitchat
+            || (self.working_state.active_goal.is_empty()
+                && self.working_state.modified_files.is_empty())
         {
             None
         } else {
             Some(self.working_state.format_compact())
+        };
+        let skill_catalog_line = if self.total_skills_count == 0 {
+            None
+        } else {
+            Some(format!(
+                "Yerel skill kataloğu: {} skill indekslendi. İhtiyaç halinde enable_tool_group(\"skills\") ile açıp search_skills(query) ve load_skill(name) kullan.",
+                self.total_skills_count
+            ))
+        };
+        let suggested_skills_line = if self.is_chitchat || self.suggested_skill_names.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "İlgili skill önerileri: {}",
+                self.suggested_skill_names.join(", ")
+            ))
         };
         let volatile = build_volatile_tail(
             &self.workspace_root,
             interaction_mode,
             state_summary.as_deref(),
             micro_index.as_deref(),
+            skill_catalog_line.as_deref(),
+            suggested_skills_line.as_deref(),
         );
         upsert_volatile_tail(messages, &volatile);
 

@@ -2,6 +2,7 @@
 //! and Rolling Vision Frame Enforcement (`ContextWindowCompiler`).
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use crate::compaction::prune_superseded_artifacts;
 use crate::llm::types::LlmMessage;
@@ -42,6 +43,7 @@ pub fn compile_context_window(
     mask_after_turns: usize,
     strip_historical_thinking: bool,
     rolling_vision_max_frames: usize,
+    spill_root: Option<&Path>,
 ) -> u64 {
     let mut saved_chars = 0usize;
     let total = messages.len();
@@ -132,6 +134,57 @@ pub fn compile_context_window(
 
     let mut already_masked_marker: HashSet<usize> = HashSet::new();
     for (idx, msg) in messages.iter_mut().enumerate() {
+        if msg.role == "assistant" && turns_from_end[idx] >= mask_after_turns {
+            // Prune heavy file-writing arguments from old completed assistant turns while keeping valid JSON.
+            for tc in &mut msg.tool_calls {
+                if matches!(
+                    tc.name.as_str(),
+                    "write_file" | "append_file" | "edit_file" | "replace_lines"
+                ) && tc.arguments.len() > 240
+                {
+                    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&tc.arguments) {
+                        if let Some(obj) = val.as_object_mut() {
+                            let path_hint = obj
+                                .get("path")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("file")
+                                .to_string();
+                            let mut changed = false;
+                            for key in [
+                                "content",
+                                "new_content",
+                                "new_text",
+                                "new_string",
+                                "old_text",
+                                "old_string",
+                                "replacement",
+                            ] {
+                                if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                                    if s.len() > 120 {
+                                        let line_n = s.lines().count().max(1);
+                                        let before_len = tc.arguments.len();
+                                        obj.insert(
+                                            key.to_string(),
+                                            serde_json::Value::String(format!(
+                                                "[omitted: {line_n} lines written to {path_hint}]"
+                                            )),
+                                        );
+                                        changed = true;
+                                        saved_chars += before_len.saturating_sub(80);
+                                    }
+                                }
+                            }
+                            if changed {
+                                if let Ok(compact) = serde_json::to_string(&val) {
+                                    tc.arguments = compact;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         if msg.role != "tool" {
             continue;
         }
@@ -146,6 +199,16 @@ pub fn compile_context_window(
             .cloned()
             .unwrap_or_else(|| ("tool".to_string(), String::new()));
 
+        let is_shell = matches!(tool_name.as_str(), "run_shell" | "run_terminal");
+        let is_error = body.contains("\"ok\":false")
+            || body.starts_with("ERR")
+            || (is_shell && body.contains("exit_code") && !body.contains("\"exit_code\":0"));
+
+        // Keep failed `run_shell` outputs visible for at least 3 turns so the agent sees stack traces.
+        if is_shell && is_error && turns_from_end[idx] < 3 {
+            continue;
+        }
+
         let is_duplicate_read = tool_name == "read_file"
             && !hint.is_empty()
             && latest_read_idx_by_path
@@ -156,18 +219,42 @@ pub fn compile_context_window(
         if is_duplicate_read || turns_from_end[idx] >= mask_after_turns {
             let line_count = body.lines().count().max(1);
             let before = body.len();
-            let status = if body.contains("\"ok\":false") || body.starts_with("ERR") {
-                "ERR"
-            } else {
-                "OK"
-            };
+            let status = if is_error { "ERR" } else { "OK" };
             let target_part = if hint.is_empty() {
                 String::new()
             } else {
                 format!("(\"{hint}\")")
             };
+            let spill_exists = !cid.is_empty()
+                && spill_root
+                    .map(|root| {
+                        let safe_id: String = cid
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                    c
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        root.join(format!("{safe_id}.txt")).is_file()
+                    })
+                    .unwrap_or(false);
+            let spill_part = if spill_exists {
+                format!(" (spill: {cid})")
+            } else {
+                String::new()
+            };
+            let err_summary = if is_error {
+                extract_error_line(body)
+                    .map(|l| format!(" · {l}"))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             msg.content = Some(format!(
-                "[Masked · {tool_name}{target_part} -> {status}, {line_count} lines (spill: {cid})]"
+                "[Masked · {tool_name}{target_part} -> {status}, {line_count} lines{spill_part}{err_summary}]"
             ));
             saved_chars += before.saturating_sub(msg.content.as_deref().map(str::len).unwrap_or(0));
         }
@@ -205,4 +292,25 @@ fn extract_target_hint(tool_name: &str, args: &str) -> String {
             .to_string(),
         _ => String::new(),
     }
+}
+
+fn extract_error_line(body: &str) -> Option<String> {
+    const MARKERS: &[&str] = &[
+        "SyntaxError:",
+        "AssertionError:",
+        "TypeError:",
+        "ReferenceError:",
+        "Error:",
+        "error[E",
+        "FAILED",
+        "panicked at",
+    ];
+    for line in body.lines().rev() {
+        let trimmed = line.trim();
+        if MARKERS.iter().any(|m| trimmed.contains(m)) {
+            let clipped: String = trimmed.chars().take(120).collect();
+            return Some(clipped);
+        }
+    }
+    None
 }

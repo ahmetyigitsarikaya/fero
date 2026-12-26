@@ -54,6 +54,7 @@ mod builtin_tools {
     pub const UPDATE_PLAN: &str = "update_plan";
     pub const ASK_USER: &str = "ask_user";
     pub const SEARCH_CAPABILITIES: &str = "search_capabilities";
+    pub const SEARCH_SKILLS: &str = "search_skills";
     pub const LOAD_SKILL: &str = "load_skill";
     pub const INVOKE_PYTHON_TOOL: &str = "invoke_python_tool";
     pub const INVOKE_MCP_TOOL: &str = "invoke_mcp_tool";
@@ -1481,6 +1482,29 @@ impl AgentRuntime {
                     }),
                 })
             }
+            builtin_tools::SEARCH_SKILLS => {
+                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                let limit = args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
+                let all_skills = self
+                    .registry
+                    .list(Some(fero_protocol::CapabilityKind::Skill), None)
+                    .await?;
+                let idx = crate::registry::SkillIndex::from_descriptors(&all_skills);
+                let hits = idx.search(query, limit);
+                Ok(ToolOutput {
+                    ok: true,
+                    value: serde_json::json!({
+                        "total_indexed": idx.len(),
+                        "skills": hits.iter().map(|h| serde_json::json!({
+                            "name": h.name,
+                            "summary": h.summary,
+                        })).collect::<Vec<_>>()
+                    }),
+                })
+            }
             builtin_tools::SEARCH_CAPABILITIES => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
@@ -1695,74 +1719,35 @@ impl AgentRuntime {
             )
             .await;
 
-        // Stage 1: Bounded skill catalog (max 20 entries / ~1,500 chars) + total indexed count
-        let capabilities = self.registry.search(user_prompt, 20).await?;
-        let total_skills = self
-            .storage
-            .capability_count()
+        let is_chitchat =
+            crate::context::tool_projector::ScopedToolProjector::is_chitchat_prompt(user_prompt);
+        let all_skills = self
+            .registry
+            .list(Some(fero_protocol::CapabilityKind::Skill), None)
             .await
-            .map(|c| c.skills)
-            .unwrap_or(capabilities.len());
-        let mut capability_summaries: Vec<String> = Vec::new();
-        let mut catalog_chars = 0usize;
-        for c in capabilities.iter().take(20) {
-            let line = format!("- {} [{}] — {}", c.name, c.kind.label(), c.summary);
-            if catalog_chars + line.len() > 1500 && !capability_summaries.is_empty() {
-                break;
-            }
-            catalog_chars += line.len();
-            capability_summaries.push(line);
-        }
-        if total_skills > 0 {
-            capability_summaries.push(format!(
-                "Total {total_skills} skills indexed across .fero/ & .agent/. Use search_capabilities(query) to find specialized skills on demand."
-            ));
-        }
+            .unwrap_or_default();
+        let skill_index = crate::registry::SkillIndex::from_descriptors(&all_skills);
+        let total_skills_count = skill_index.len();
+        let suggested_skill_names: Vec<String> = if is_chitchat {
+            Vec::new()
+        } else {
+            skill_index
+                .top_k(user_prompt, 5)
+                .into_iter()
+                .map(|m| m.name)
+                .collect()
+        };
+        let capabilities = if is_chitchat {
+            Vec::new()
+        } else {
+            self.registry.search(user_prompt, 20).await?
+        };
 
-        let mut system_prompt = build_system_prompt_with_continuation(
-            &capability_summaries,
-            self.config.continuation_prompt.as_deref(),
-        );
-        if modality == fero_protocol::InputModality::Voice {
-            system_prompt.push_str(
-                "\n\n[Voice Mode Active]\nKullanıcı sesli modda. Açıklamalarını kısa, doğal ve konuşma dilinde tut (2-4 cümle); uzun kodları, dosya yollarını veya JSON listelerini sesli okumak yerine araçlarla uygula ve sonucu özetle.\n",
-            );
-        }
-        // Always-on `intent-clarifier` skill injection: understand the user deeply first,
-        // then design -> plan -> execute -> spawn sub-agents when appropriate -> finish_task.
-        {
-            let ws_root = std::path::Path::new(&self.config.project.root);
-            let loaded_intent_skill = self
-                .registry
-                .load_skill_in(Some(ws_root), "intent-clarifier")
-                .await
-                .ok()
-                .flatten()
-                .and_then(|s| s.full_content);
-            system_prompt.push_str(&build_mandatory_intent_protocol_section(
-                loaded_intent_skill.as_deref(),
-            ));
-        }
-        // First-class `agent-brain` MCP memory protocol (when connected)
-        if let Some(ref mcp) = self.mcp_manager {
-            let brain = mcp.brain_status().await;
-            if brain.connected {
-                system_prompt.push_str(&build_brain_memory_prompt_section(&brain));
-            }
-        }
-        // Dynamic Swarm & Multi-Agent Operating Playbook + strict opt-in multi-provider isolation.
-        if let Some(ref swarm) = self.swarm_coordinator {
-            let scfg = swarm.config();
-            if scfg.enabled {
-                let profiles = swarm.list_profiles();
-                let pool = if scfg.multi_provider_routing {
-                    swarm.model_pool_snapshot().await
-                } else {
-                    Vec::new()
-                };
-                system_prompt.push_str(&build_swarm_playbook_section(&scfg, &profiles, &pool));
-            }
-        }
+        let voice_note = if modality == fero_protocol::InputModality::Voice {
+            Some("Voice Mode: reply concisely in 2-4 spoken sentences; summarize results instead of reading code/JSON.")
+        } else {
+            None
+        };
         let session_kind = self
             .storage
             .get_session_kind(session_id)
@@ -1792,28 +1777,6 @@ impl AgentRuntime {
                 total_tools = tools.len(),
                 "Main agent tool definitions prepared"
             );
-        }
-        let interaction_active = is_interaction_app
-            || self
-                .interaction_manager
-                .as_ref()
-                .map(|im| im.config().enabled)
-                .unwrap_or(self.config.interaction.enabled)
-            || tools.iter().any(|t| t.name == "fi_claim_identity");
-        if interaction_active {
-            let mode_str = self
-                .interaction_manager
-                .as_ref()
-                .map(|im| format!("{:?}", im.config().default_mode))
-                .unwrap_or_else(|| format!("{:?}", self.config.interaction.default_mode));
-            system_prompt.push_str(&format!(
-                "\n\n[FeroInteraction Desktop Agent]\n\
-                 You are operating as a **FeroInteraction Desktop Agent** (current mode: `{mode_str}`) with {fi_tool_count} active `fi_*` desktop tools (`fi_claim_identity`, `fi_list_windows`, `fi_inspect_ui`, `fi_capture_screen`, `fi_annotate`, `fi_clear_annotations`, `fi_click`, `fi_type`, `fi_hotkey`, `fi_scroll`).\n\
-                 - First call `fi_claim_identity({{ name, short_role? }})` with a short, memorable 1-word name (e.g. `Scout`, `Builder`, `Atlas`).\n\
-                 - Follow the workflow: `fi_list_windows` -> `fi_inspect_ui` -> `fi_annotate` (or `fi_click`/`fi_type` when in `Autopilot`).\n\
-                 - If you spawn any sub-agents via `spawn_subagent` or `spawn_subagents`, they automatically inherit `DesktopInteraction` (`fi_*` tools); instruct each sub-agent to claim its own unique 1-word name via `fi_claim_identity`.\n\
-                 - Do NOT claim you lack desktop tools; your `fi_*` tools are active in your tool list.\n"
-            ));
         }
 
         // Transition: Planning -> Running
@@ -1885,9 +1848,10 @@ impl AgentRuntime {
                 budget: initial_budget,
                 model_context_window,
                 thinking: self.config.thinking.clone(),
-                custom_instructions: None,
+                custom_instructions: voice_note,
             });
-        context_engine.projector.pre_route_prompt(user_prompt);
+        context_engine.set_skill_context(total_skills_count, suggested_skill_names);
+        context_engine.set_user_prompt(user_prompt);
 
         loop {
             if cancel_token.is_cancelled() {
@@ -4028,6 +3992,7 @@ impl AgentRuntime {
                 | builtin_tools::UPDATE_PLAN
                 | builtin_tools::ASK_USER
                 | builtin_tools::SEARCH_CAPABILITIES
+                | builtin_tools::SEARCH_SKILLS
                 | builtin_tools::LOAD_SKILL
                 | builtin_tools::INVOKE_PYTHON_TOOL
                 | builtin_tools::INVOKE_MCP_TOOL
@@ -4327,6 +4292,20 @@ impl AgentRuntime {
                     "allow_freeform": { "type": "boolean" }
                 },
                 "required": ["prompt"]
+            }),
+        });
+        tools.push(LlmTool {
+            name: builtin_tools::SEARCH_SKILLS.into(),
+            description:
+                "Search indexed local skills by keyword (returns top names and 1-line summaries)"
+                    .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 8 }
+                },
+                "required": ["query"]
             }),
         });
         tools.push(LlmTool {

@@ -100,10 +100,10 @@ pub fn prune_superseded_artifacts(messages: &mut [LlmMessage]) -> usize {
         }
     }
 
-    // 2. Compress old (> 3 turns from end) failed edit_file / run_shell tool results (> 300 chars)
+    // 2. Compress old (> 3 full turns / ~6 messages from end) failed edit_file / run_shell tool results (> 300 chars)
     let total_msgs = messages.len();
     for (msg_idx, msg) in messages.iter_mut().enumerate() {
-        if msg_idx + 3 >= total_msgs {
+        if msg_idx + 6 >= total_msgs {
             continue;
         }
         if msg.role != "tool" {

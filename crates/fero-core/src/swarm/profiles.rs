@@ -444,11 +444,58 @@ pub fn load_all_profiles(project_root: &Path) -> Vec<AgentProfile> {
     list
 }
 
-/// Resolve a profile by name (falling back to `coder` if unknown).
+/// Normalize common role aliases (`qa` -> `tester`, `ui`/`web` -> `frontend`, `api` -> `backend`, `fullstack` -> `coder`).
+pub fn normalize_role_alias(role: &str) -> &str {
+    let trimmed = role.trim();
+    if trimmed.eq_ignore_ascii_case("qa")
+        || trimmed.eq_ignore_ascii_case("quality")
+        || trimmed.eq_ignore_ascii_case("test")
+        || trimmed.eq_ignore_ascii_case("tests")
+    {
+        "tester"
+    } else if trimmed.eq_ignore_ascii_case("ui")
+        || trimmed.eq_ignore_ascii_case("web")
+        || trimmed.eq_ignore_ascii_case("client")
+    {
+        "frontend"
+    } else if trimmed.eq_ignore_ascii_case("api")
+        || trimmed.eq_ignore_ascii_case("server")
+        || trimmed.eq_ignore_ascii_case("db")
+    {
+        "backend"
+    } else if trimmed.eq_ignore_ascii_case("fullstack")
+        || trimmed.eq_ignore_ascii_case("dev")
+        || trimmed.eq_ignore_ascii_case("developer")
+        || trimmed.eq_ignore_ascii_case("engineer")
+    {
+        "coder"
+    } else if trimmed.eq_ignore_ascii_case("arch")
+        || trimmed.eq_ignore_ascii_case("planner")
+        || trimmed.eq_ignore_ascii_case("design")
+    {
+        "architect"
+    } else if trimmed.eq_ignore_ascii_case("review")
+        || trimmed.eq_ignore_ascii_case("audit")
+        || trimmed.eq_ignore_ascii_case("auditor")
+    {
+        "reviewer"
+    } else if trimmed.eq_ignore_ascii_case("explore") || trimmed.eq_ignore_ascii_case("search") {
+        "explorer"
+    } else if trimmed.eq_ignore_ascii_case("research") {
+        "researcher"
+    } else {
+        trimmed
+    }
+}
+
+/// Resolve a profile by name or alias (falling back to `coder` if unknown).
 pub fn resolve_profile(project_root: &Path, role: Option<&str>) -> AgentProfile {
     let all = load_all_profiles(project_root);
-    if let Some(name) = role.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(found) = all.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+    if let Some(raw_name) = role.map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized = normalize_role_alias(raw_name);
+        if let Some(found) = all.iter().find(|p| {
+            p.name.eq_ignore_ascii_case(normalized) || p.name.eq_ignore_ascii_case(raw_name)
+        }) {
             return found.clone();
         }
     }

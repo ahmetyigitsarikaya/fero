@@ -53,6 +53,7 @@ impl ToolGroup {
 /// Manages active vs. deferred tool groups for a session without reducing capability parity.
 #[derive(Debug, Clone, Default)]
 pub struct ScopedToolProjector {
+    pub session_kind: SessionKind,
     pub enabled_groups: BTreeSet<ToolGroup>,
     pub deferred_enabled: bool,
     pub schema_compaction: bool,
@@ -69,32 +70,126 @@ impl ScopedToolProjector {
             enabled_groups.insert(ToolGroup::DesktopInteraction);
         }
         Self {
+            session_kind: session_kind.clone(),
             enabled_groups,
             deferred_enabled,
             schema_compaction,
         }
     }
 
+    /// Returns `true` when the prompt is a short greeting / chitchat with no file, code,
+    /// command, or tool intent (< 6 words and no technical/action keywords).
+    pub fn is_chitchat_prompt(prompt: &str) -> bool {
+        let trimmed = prompt.trim();
+        let word_count = trimmed.split_whitespace().count();
+        if word_count == 0 || word_count >= 6 {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        const TECH_INDICATORS: &[&str] = &[
+            ".",
+            "/",
+            "\\",
+            ":",
+            "_",
+            "`",
+            "file",
+            "dosya",
+            "kod",
+            "code",
+            "test",
+            "bug",
+            "fix",
+            "hata",
+            "error",
+            "panic",
+            "build",
+            "run",
+            "çalıştır",
+            "git",
+            "cargo",
+            "npm",
+            "node",
+            "python",
+            "rust",
+            "tokio",
+            "async",
+            "deadlock",
+            "mutex",
+            "debug",
+            "typescript",
+            "react",
+            "sql",
+            "docker",
+            "cargo",
+            "npm",
+            "node",
+            "python",
+            "browser",
+            "tarayıcı",
+            "ekran",
+            "pencere",
+            "tıkla",
+            "masaüstü",
+            "imleç",
+            "skill",
+            "yetenek",
+            "mcp",
+            "brain",
+            "hafıza",
+            "memory",
+            "swarm",
+            "plan",
+            "subagent",
+            "ajan",
+            "proje",
+            "ara",
+            "search",
+            "oku",
+            "read",
+            "yaz",
+            "write",
+            "edit",
+            "düzenle",
+            "sil",
+            "delete",
+            "lsp",
+            "ast",
+            "http",
+            "api",
+            "docs",
+            "localhost",
+            "sayfa",
+            "screenshot",
+            "symbol",
+            "sembol",
+            "definition",
+            "refactor",
+            "terminal",
+        ];
+        !TECH_INDICATORS.iter().any(|kw| lower.contains(kw))
+    }
+
     /// Deterministic intent pre-router: activates relevant tool groups automatically
     /// from keywords in the user prompt so zero extra round-trips are wasted.
     pub fn pre_route_prompt(&mut self, prompt: &str) {
+        if Self::is_chitchat_prompt(prompt) {
+            return;
+        }
         let lower = prompt.to_ascii_lowercase();
         if lower.contains("browser")
             || lower.contains("localhost:")
             || lower.contains("http://")
             || lower.contains("https://")
-            || lower.contains("sayfa")
             || lower.contains("tarayıcı")
             || lower.contains("screenshot")
         {
             self.enabled_groups.insert(ToolGroup::Browser);
         }
-        if lower.contains("ekran")
-            || lower.contains("pencere")
-            || lower.contains("tıkla")
-            || lower.contains("masaüstü")
+        if self.session_kind == SessionKind::InteractionApp
+            || lower.contains("ferointeraction")
+            || lower.contains("masaüstü otomasyon")
             || lower.contains("fi_")
-            || lower.contains("imleç")
         {
             self.enabled_groups.insert(ToolGroup::DesktopInteraction);
         }
@@ -108,30 +203,17 @@ impl ScopedToolProjector {
         if lower.contains("skill") || lower.contains("yetenek") {
             self.enabled_groups.insert(ToolGroup::Skills);
         }
-        if lower.contains("swarm")
-            || lower.contains("plan")
-            || lower.contains("subagent")
-            || lower.contains("ajan")
-            || lower.contains("proje")
-        {
+        if lower.contains("swarm") || lower.contains("create_plan") {
             self.enabled_groups.insert(ToolGroup::Swarm);
         }
-        if lower.contains("web")
-            || lower.contains("ara")
-            || lower.contains("docs")
-            || lower.contains("http")
-            || lower.contains("api")
+        if lower.contains("internette ara")
+            || lower.contains("web_search")
+            || lower.contains("web_fetch")
+            || lower.contains("web araması")
+            || lower.contains("fetch https://")
+            || lower.contains("fetch http://")
         {
             self.enabled_groups.insert(ToolGroup::Web);
-        }
-        if lower.contains("lsp")
-            || lower.contains("ast")
-            || lower.contains("symbol")
-            || lower.contains("sembol")
-            || lower.contains("definition")
-            || lower.contains("refactor")
-        {
-            self.enabled_groups.insert(ToolGroup::CodeSearch);
         }
     }
 
@@ -147,22 +229,33 @@ impl ScopedToolProjector {
     /// Project the full tool catalog into the active `LlmTool` list plus a <80-token
     /// micro-index string describing deferred groups.
     pub fn project(&self, all_tools: Vec<LlmTool>) -> (Vec<LlmTool>, Option<String>) {
-        let mcp_count = all_tools
-            .iter()
-            .filter(|t| t.name.starts_with("mcp__"))
-            .count();
         let mut browser_count = 0usize;
         let mut desktop_count = 0usize;
         let mut swarm_count = 0usize;
         let mut web_count = 0usize;
         let mut code_count = 0usize;
         let mut deferred_mcp_count = 0usize;
+        let mut skills_count = 0usize;
 
-        let mut active = Vec::with_capacity(all_tools.len() + 2);
+        let mut active = Vec::with_capacity(all_tools.len().min(16) + 2);
         for mut tool in all_tools {
+            let is_core = matches!(
+                tool.name.as_str(),
+                "read_file"
+                    | "write_file"
+                    | "edit_file"
+                    | "grep_search"
+                    | "glob_files"
+                    | "run_shell"
+                    | "run_terminal"
+                    | "spawn_subagent"
+                    | "enable_tool_group"
+                    | "read_spill"
+                    | "finish_task"
+            );
             let is_browser = tool.name.starts_with("browser_");
             let is_desktop = tool.name.starts_with("fi_");
-            let is_mcp = tool.name.starts_with("mcp__");
+            let is_mcp = tool.name.starts_with("mcp__") || tool.name == "invoke_mcp_tool";
             let is_swarm = matches!(
                 tool.name.as_str(),
                 "spawn_subagents"
@@ -175,6 +268,8 @@ impl ScopedToolProjector {
                     | "blackboard_get"
                     | "create_plan"
                     | "update_plan"
+                    | "update_task_checklist"
+                    | "ask_user"
             );
             let is_web = matches!(
                 tool.name.as_str(),
@@ -186,11 +281,16 @@ impl ScopedToolProjector {
                     "ast_map"
                         | "read_symbol"
                         | "terminal_list"
+                        | "terminal_status"
                         | "terminal_output"
                         | "terminal_stop"
+                        | "list_dir"
+                        | "replace_lines"
+                        | "append_file"
+                        | "delete_file"
                 );
 
-            let include = if !self.deferred_enabled {
+            let include = if !self.deferred_enabled || is_core {
                 true
             } else if is_browser {
                 if self.enabled_groups.contains(&ToolGroup::Browser) {
@@ -200,7 +300,12 @@ impl ScopedToolProjector {
                     false
                 }
             } else if is_desktop {
-                if self.enabled_groups.contains(&ToolGroup::DesktopInteraction) {
+                if self.session_kind == SessionKind::MainWorkspace
+                    && !self.enabled_groups.contains(&ToolGroup::DesktopInteraction)
+                {
+                    // Keep `fi_*` completely hidden from MainWorkspace unless explicitly enabled.
+                    false
+                } else if self.enabled_groups.contains(&ToolGroup::DesktopInteraction) {
                     true
                 } else {
                     desktop_count += 1;
@@ -227,7 +332,7 @@ impl ScopedToolProjector {
                     code_count += 1;
                     false
                 }
-            } else if is_mcp && mcp_count > 6 {
+            } else if is_mcp {
                 if self.enabled_groups.contains(&ToolGroup::Mcp) {
                     true
                 } else {
@@ -235,7 +340,13 @@ impl ScopedToolProjector {
                     false
                 }
             } else {
-                true
+                // Skills & discovered Python tools (`load_skill`, `search_capabilities`, `invoke_python_tool`, `auditor_*`, etc.)
+                if self.enabled_groups.contains(&ToolGroup::Skills) {
+                    true
+                } else {
+                    skills_count += 1;
+                    false
+                }
             };
 
             if include {
@@ -252,7 +363,8 @@ impl ScopedToolProjector {
                 || swarm_count > 0
                 || web_count > 0
                 || code_count > 0
-                || deferred_mcp_count > 0)
+                || deferred_mcp_count > 0
+                || skills_count > 0)
             && !active.iter().any(|t| t.name == "enable_tool_group")
         {
             active.push(enable_tool_group_spec());
@@ -279,6 +391,9 @@ impl ScopedToolProjector {
         }
         if deferred_mcp_count > 0 {
             index_parts.push(format!("mcp({deferred_mcp_count})"));
+        }
+        if skills_count > 0 {
+            index_parts.push(format!("skills({skills_count})"));
         }
         let micro_index = if index_parts.is_empty() {
             None
