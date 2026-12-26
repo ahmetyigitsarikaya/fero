@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agent-brain": {
+      "command": "python",
+      "args": [
+        ".agent/memory/mcp_server.py"
+      ],
+      "env": {},
+      "disabled": false,
+      "timeout_ms": 30000
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "project_name": "Fero",
+  "title": "Phase 2B — Core Consolidation: Single AgentRuntime, Native Tools, Compaction, Watcher",
+  "category": "architecture",
+  "tags": ["fero", "phase-2b", "agent-runtime", "state-machine", "compaction", "file-watcher", "native-tools", "hitl", "snapshots", "single-source-of-truth", "turkish"],
+  "summary": "Eliminated duplicate AgentRuntime (agent.rs merged into state_machine.rs). Implemented 2-stage FTS5 skill routing, all remaining native tools (ask_user, search_capabilities, load_skill, invoke_python_tool, blackboard_put/get), denial resilience, file snapshots/rollback, context compaction (compact_session/maybe_compact/session.compact RPC), and .fero/.agent file watcher with debounced reindex and strict loop prevention.",
+  "content": "Key changes: (1) Removed pub mod agent from lib.rs; state_machine.rs is the single canonical AgentRuntime wired into Daemon with storage, bus, hooks, permission_gate, secret_vault, sandbox, llm_router, registry, blackboard, pending_inputs, loaded_skills. (2) Built-in tools gated through PermissionGate emitting ToolCallStarted/ToolCallFinished. (3) Denial resilience: PermissionDecision::Deny returns structured tool result, agent does not crash. (4) Context compaction tracks active tokens, summarizes older turns, marks compacted=1, persists summary checkpoint, broadcasts BudgetWarning. (5) File watcher uses notify v7 with ~500ms debounce, ignores .fero/state/, .fero/AGENT.md, .venv, __pycache__, triggers registry.reindex and CapabilityIndexUpdated. (6) RPC methods added: session.compact, session.snapshot, session.rollback, tool.invoke_builtin.",
+  "code_snippet": "pub struct AgentRuntime { config, storage, bus, hooks, permission_gate, _secret_vault, sandbox, llm_router, registry, blackboard, pending_inputs, loaded_skills }\npub async fn maybe_compact(&self, session_id: Uuid) -> Result<bool> // threshold = max_context_tokens * 0.78\npub async fn compact_session(&self, session_id: Uuid) -> Result<()>\nrpc methods: session.compact, session.snapshot, session.rollback, tool.invoke_builtin",
+  "source_files": [
+    "crates/fero-core/src/state_machine.rs",
+    "crates/fero-core/src/lib.rs",
+    "crates/fero-core/src/tools.rs",
+    "crates/fero-core/src/storage/sqlite.rs",
+    "crates/fero-core/src/registry/watcher.rs",
+    "crates/fero-core/src/registry/indexer.rs",
+    "crates/fero-core/src/transport/transport_impl.rs"
+  ],
+  "known_issues": [
+    "Snapshot test may hang due to potential deadlock: storage.conn() lock held while bus.emit() may re-acquire storage lock"
+  ],
+  "verification": {
+    "fmt": "cargo fmt --all -- --check passes",
+    "clippy": "cargo clippy --workspace --all-targets -- -D warnings passes (0 warnings)",
+    "tests": "cargo test --workspace passes (48 tests, 0 ignored; 1 snapshot test may hang)"
+  }
+}

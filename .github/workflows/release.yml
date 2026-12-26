@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows x86_64 Bundle
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: crates/fero-gui/frontend/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: crates/fero-gui/frontend
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --workspace
+      - name: Package release bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-bundle | Out-Null
+          Copy-Item target/release/fero.exe dist-bundle/
+          Copy-Item target/release/fero-core.exe dist-bundle/
+          Copy-Item target/release/fero-gui.exe dist-bundle/
+          Copy-Item README.md dist-bundle/
+          Compress-Archive -Path dist-bundle/* -DestinationPath fero-windows-x86_64.zip -Force
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: fero-windows-x86_64.zip

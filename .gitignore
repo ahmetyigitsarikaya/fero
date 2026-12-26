@@ -1,0 +1,46 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Frontend dependencies (dist/ is kept for standalone zero-Node cargo builds)
+**/node_modules/
+
+# Secrets, environment files, and private keys
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Fero local runtime state (SQLite WAL/SHM, sockets, locks, daemon descriptors, logs)
+.fero/state/
+.fero/logs/
+.fero/permissions.toml
+.fero/*.db
+.fero/*.db-wal
+.fero/*.db-shm
+.fero/*.db-journal
+.fero/*.lock
+.fero/*.sock
+.fero/*.pid
+.agent/memory/*.db*
+**/*.db
+**/*.db-wal
+**/*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Python bytecode caches from sandboxed tools
+__pycache__/
+*.py[cod]
+.venv/
+.uv-cache/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

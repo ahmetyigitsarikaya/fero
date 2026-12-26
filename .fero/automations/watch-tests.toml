@@ -1,0 +1,21 @@
+name = "watch-rust-tests"
+enabled = true
+profile = "dev"
+
+[trigger]
+type = "file_change"
+paths = ["crates/**/*.rs"]
+debounce_ms = 1500
+
+[condition]
+command = "cargo test --workspace --quiet"
+run_on_nonzero_exit = true
+
+[action]
+skill = "workspace-architect"
+prompt = "Analyze failing Rust tests, isolate a fix, and propose a minimal diff."
+
+[limits]
+cooldown_sec = 300
+max_retries = 3
+daily_token_budget = 150000

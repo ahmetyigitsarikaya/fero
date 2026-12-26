@@ -1,0 +1,65 @@
+[package]
+name = "fero-core"
+description = "Fero headless daemon: supervision, routing, state machines, storage, sandbox and event bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "fero_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fero-core"
+path = "src/main.rs"
+
+[dependencies]
+fero-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+rusqlite.workspace = true
+toml.workspace = true
+sha2.workspace = true
+axum.workspace = true
+reqwest.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+dirs-next.workspace = true
+which.workspace = true
+regex.workspace = true
+notify.workspace = true
+tree-sitter.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-javascript.workspace = true
+globset.workspace = true
+tokio-tungstenite.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+
+[dev-dependencies]
+tempfile.workspace = true

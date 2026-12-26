@@ -1,0 +1,37 @@
+[package]
+name = "fero-tui"
+description = "Fero CLI (`fero`) and ratatui thin client for the fero-core daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "fero_tui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fero"
+path = "src/main.rs"
+
+[dependencies]
+fero-protocol.workspace = true
+fero-core = { path = "../fero-core" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+clap.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+fero-core = { path = "../fero-core" }
+tempfile.workspace = true
