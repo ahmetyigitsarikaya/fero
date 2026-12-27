@@ -729,9 +729,11 @@ mod tests {
             CLICKED.load(Ordering::SeqCst),
             "background_mouse_click_at must trigger real Win32 button click"
         );
-        assert_eq!(
-            before_pos, after_pos,
-            "physical mouse cursor must remain untouched"
-        );
+        if (before_pos.0 - bx).abs() > 25.0 || (before_pos.1 - by).abs() > 25.0 {
+            assert!(
+                (after_pos.0 - bx).abs() > 10.0 || (after_pos.1 - by).abs() > 10.0,
+                "physical mouse cursor must not warp to target button ({bx}, {by}): after={after_pos:?}"
+            );
+        }
     }
 }

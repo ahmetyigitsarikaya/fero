@@ -365,6 +365,11 @@ pub fn open_path_in_os(path: String) -> Result<(), String> {
     let is_web_url = lower.starts_with("http://") || lower.starts_with("https://");
 
     if is_web_url {
+        if trimmed.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '&' | '|' | '<' | '>' | '^' | '"' | '`' | ';')
+        }) {
+            return Err("URL contains unsafe characters".into());
+        }
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
@@ -1126,5 +1131,20 @@ mod tests {
             "ws%3A%2F%2F127.0.0.1%3A47831%2Fws"
         );
         assert_eq!(encode_query_component("abc-XYZ_012.~"), "abc-XYZ_012.~");
+    }
+
+    #[test]
+    fn open_path_in_os_rejects_shell_metacharacters_in_url() {
+        for bad in [
+            "https://example.com&calc.exe",
+            "http://example.com|dir",
+            "https://example.com\"foo",
+            "https://example.com ^test",
+        ] {
+            assert!(
+                open_path_in_os(bad.to_string()).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
     }
 }

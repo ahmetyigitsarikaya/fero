@@ -3,11 +3,10 @@ use crate::transport::handler::JsonRpcDispatcher;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-#[allow(unused_variables)]
 pub(super) fn register_swarm_handlers(
     dispatcher: &Arc<JsonRpcDispatcher>,
     components: &TransportComponents,
-    live_config: &Arc<std::sync::RwLock<fero_protocol::WorkspaceConfig>>,
+    _live_config: &Arc<std::sync::RwLock<fero_protocol::WorkspaceConfig>>,
 ) {
     {
         let swarm = components.swarm_coordinator.clone();

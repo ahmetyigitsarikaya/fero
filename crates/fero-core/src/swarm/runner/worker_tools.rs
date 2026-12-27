@@ -294,6 +294,17 @@ pub(super) async fn execute_worker_tool_batch(
             serde_json::to_string(&output_val).unwrap_or_else(|_| "{}".into())
         } else {
             let err_msg = err_opt.clone().unwrap_or_else(|| "tool failed".into());
+            // Check repeated identical/looping tool calls first so loop_detector can trigger needs_reassignment.
+            if let Some(loop_reason) =
+                ws.loop_detector
+                    .record_tool_failure(&tc.name, &tc.arguments, &err_msg)
+            {
+                ws.final_status = "needs_reassignment".into();
+                ws.final_failure_kind = Some("tool_loop".into());
+                ws.final_error = Some(loop_reason);
+                hit_loop_abort = true;
+                break;
+            }
             let err_count = ws
                 .consecutive_tool_errors
                 .entry(tc.name.clone())
@@ -306,16 +317,6 @@ pub(super) async fn execute_worker_tool_batch(
                     "ConsecutiveToolErrorBreaker: '{}' failed {} times in a row: {}",
                     tc.name, *err_count, err_msg
                 ));
-                hit_loop_abort = true;
-                break;
-            }
-            if let Some(loop_reason) =
-                ws.loop_detector
-                    .record_tool_failure(&tc.name, &tc.arguments, &err_msg)
-            {
-                ws.final_status = "needs_reassignment".into();
-                ws.final_failure_kind = Some("tool_loop".into());
-                ws.final_error = Some(loop_reason);
                 hit_loop_abort = true;
                 break;
             }

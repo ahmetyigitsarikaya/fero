@@ -870,8 +870,8 @@ impl OpenAiSseAssembler {
 
 fn wire_debug_enabled() -> bool {
     std::env::var("FERO_WIRE_DEBUG")
-        .map(|v| v.trim() != "0")
-        .unwrap_or(true)
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false)
 }
 
 fn wire_debug_dirs() -> Vec<PathBuf> {

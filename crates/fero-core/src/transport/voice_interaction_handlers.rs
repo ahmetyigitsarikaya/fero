@@ -2,7 +2,6 @@ use super::TransportComponents;
 use crate::transport::handler::JsonRpcDispatcher;
 use std::sync::Arc;
 
-#[allow(unused_variables)]
 pub(super) fn register_voice_interaction_handlers(
     dispatcher: &Arc<JsonRpcDispatcher>,
     components: &TransportComponents,

@@ -65,7 +65,17 @@ impl ToolOutputBudgeter {
 
     /// Read a line slice from a saved spill file (`read_spill` tool).
     pub fn read_spill(&self, spill_id: &str, start_line: usize, end_line: usize) -> Result<Value> {
-        let safe_id: String = spill_id
+        let trimmed = spill_id.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("..")
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+        {
+            return Err(CoreError::PermissionDenied(
+                "invalid spill id: path traversal is not allowed".into(),
+            ));
+        }
+        let safe_id: String = trimmed
             .chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -283,5 +293,31 @@ pub fn read_spill_tool_spec() -> crate::llm::types::LlmTool {
             },
             "required": ["id"]
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ToolOutputBudgeter;
+    use tempfile::TempDir;
+
+    #[test]
+    fn read_spill_blocks_path_traversal() {
+        let tmp = TempDir::new().unwrap();
+        let budgeter =
+            ToolOutputBudgeter::for_session(tmp.path(), uuid::Uuid::new_v4(), false, true);
+        for bad in [
+            "",
+            "../secret",
+            "..\\secret",
+            "a/b",
+            "a\\b",
+            "../../etc/passwd",
+        ] {
+            assert!(
+                budgeter.read_spill(bad, 1, 10).is_err(),
+                "expected spill id '{bad}' to be rejected"
+            );
+        }
     }
 }

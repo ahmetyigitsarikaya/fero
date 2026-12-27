@@ -12,12 +12,27 @@ use super::session::wait_for_document_ready;
 use super::snapshot::{eval_js_value, eval_script_ignore_result, truncate_chars};
 use super::BrowserManager;
 
+pub(crate) fn validate_browser_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidParams("url cannot be empty".to_string()));
+    }
+    if trimmed.eq_ignore_ascii_case("about:blank") {
+        return Ok("about:blank".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| CoreError::InvalidParams(format!("invalid browser url '{trimmed}': {e}")))?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed.to_string()),
+        scheme => Err(CoreError::PermissionDenied(format!(
+            "unsupported browser URL scheme '{scheme}': only http, https, and about:blank are allowed"
+        ))),
+    }
+}
+
 impl BrowserManager {
     pub async fn navigate(&self, url: &str) -> Result<Value> {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
-            return Err(CoreError::InvalidParams("url cannot be empty".to_string()));
-        }
+        let trimmed = validate_browser_url(url)?;
 
         self.wait_if_paused().await?;
         let cdp = self.ensure_cdp().await?;
@@ -628,5 +643,32 @@ fn normalize_mouse_button(button: &str) -> &'static str {
         "right" => "right",
         "middle" => "middle",
         _ => "left",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_browser_url;
+
+    #[test]
+    fn browser_navigate_blocks_dangerous_url_schemes() {
+        assert!(validate_browser_url("https://example.com/path?a=1").is_ok());
+        assert!(validate_browser_url("http://127.0.0.1:3000").is_ok());
+        assert!(validate_browser_url("about:blank").is_ok());
+
+        for blocked in [
+            "",
+            "file:///etc/passwd",
+            "file:///C:/Windows/System32/drivers/etc/hosts",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "chrome://settings",
+            "view-source:https://example.com",
+        ] {
+            assert!(
+                validate_browser_url(blocked).is_err(),
+                "expected '{blocked}' to be blocked"
+            );
+        }
     }
 }

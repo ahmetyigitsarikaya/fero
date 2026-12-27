@@ -3,7 +3,6 @@ use crate::transport::handler::JsonRpcDispatcher;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-#[allow(unused_variables)]
 pub(super) fn register_provider_handlers(
     dispatcher: &Arc<JsonRpcDispatcher>,
     components: &TransportComponents,

@@ -358,10 +358,17 @@ mod tests {
                 tool_call_id: None,
                 images: vec![],
             },
+            LlmMessage {
+                role: "assistant".into(),
+                content: Some("recent turn 4".into()),
+                tool_calls: vec![],
+                tool_call_id: None,
+                images: vec![],
+            },
         ];
 
         let pruned = prune_superseded_artifacts(&mut messages);
-        assert_eq!(pruned, 3); // 2 superseded write_file calls + 1 old failed run_shell
+        assert_eq!(pruned, 3); // 2 superseded write_file calls + 1 old failed run_shell (outside last 6 msgs)
 
         let arg0: serde_json::Value =
             serde_json::from_str(&messages[0].tool_calls[0].arguments).unwrap();

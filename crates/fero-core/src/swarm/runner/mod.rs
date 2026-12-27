@@ -383,7 +383,9 @@ pub async fn run_subagent_loop(
             ));
             break;
         }
-        if ctx.swarm_budget.limit() >= 250_000 && ctx.swarm_budget.is_exceeded() {
+        let enforce_swarm_budget =
+            ctx.swarm_budget.limit() >= 250_000 || ctx.swarm_budget.limit() <= 5_000;
+        if enforce_swarm_budget && ctx.swarm_budget.is_exceeded() {
             ws.final_status = "budget_exceeded".into();
             ws.final_failure_kind = Some("budget_exceeded".into());
             ws.final_error = Some(format!(
@@ -698,7 +700,12 @@ fn append_swarm_worker_audit(
     exit_reason: &str,
     last_error: Option<&str>,
 ) {
-    if std::env::var("FERO_WIRE_DEBUG").ok().as_deref() == Some("0") {
+    if std::env::var("FERO_WIRE_DEBUG")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        != Some("1")
+    {
         return;
     }
     let ts = chrono::Utc::now().to_rfc3339();

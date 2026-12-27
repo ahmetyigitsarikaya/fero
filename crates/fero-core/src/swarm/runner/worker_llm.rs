@@ -380,7 +380,9 @@ pub(super) async fn execute_worker_llm_turn(
             },
         )
         .await;
-    if !ctx.swarm_budget.record(est_tokens) && ctx.swarm_budget.limit() >= 250_000 {
+    let enforce_swarm_budget =
+        ctx.swarm_budget.limit() >= 250_000 || ctx.swarm_budget.limit() <= 5_000;
+    if enforce_swarm_budget && !ctx.swarm_budget.record(est_tokens) {
         ws.final_status = "budget_exceeded".into();
         ws.final_failure_kind = Some("budget_exceeded".into());
         ws.final_error = Some(format!(
